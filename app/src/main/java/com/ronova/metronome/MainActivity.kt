@@ -9,9 +9,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-// 若娜瓦 (Ronova) 配色
 private val ObsidianBg = Color(0xFF0B0A0F)
 private val SurfaceDark = Color(0xFF15121B)
 private val CrimsonMain = Color(0xFFC82333)
@@ -34,6 +36,46 @@ private val CrimsonGlow = Color(0xFFFF3B4E)
 private val GoldMuted = Color(0xFFC9A66B)
 private val TextPrimary = Color(0xFFF3EFEA)
 private val TextSub = Color(0xFF9C928E)
+
+data class TimeSignatureOption(val label: String, val beats: Int, val unit: Int)
+data class NoteOption(val label: String, val multiplier: Int)
+
+private val TIME_SIGNATURES = listOf(
+    TimeSignatureOption("2/4", 2, 4),
+    TimeSignatureOption("3/4", 3, 4),
+    TimeSignatureOption("4/4", 4, 4),
+    TimeSignatureOption("5/4", 5, 4),
+    TimeSignatureOption("6/4", 6, 4),
+    TimeSignatureOption("7/4", 7, 4),
+    TimeSignatureOption("2/2", 2, 2),
+    TimeSignatureOption("3/2", 3, 2),
+    TimeSignatureOption("4/2", 4, 2),
+    TimeSignatureOption("3/8", 3, 8),
+    TimeSignatureOption("5/8", 5, 8),
+    TimeSignatureOption("6/8", 6, 8),
+    TimeSignatureOption("7/8", 7, 8),
+    TimeSignatureOption("9/8", 9, 8),
+    TimeSignatureOption("10/8", 10, 8),
+    TimeSignatureOption("11/8", 11, 8),
+    TimeSignatureOption("12/8", 12, 8),
+    TimeSignatureOption("4/5", 4, 5),
+    TimeSignatureOption("5/16", 5, 16),
+    TimeSignatureOption("7/16", 7, 16)
+)
+
+private val NOTE_OPTIONS = listOf(
+    NoteOption("全/1拍", 1),
+    NoteOption("四分", 1),
+    NoteOption("八分", 2),
+    NoteOption("三連音", 3),
+    NoteOption("十六分", 4),
+    NoteOption("五連音", 5),
+    NoteOption("六連音", 6),
+    NoteOption("七連音", 7),
+    NoteOption("八分連", 8),
+    NoteOption("十二連", 12),
+    NoteOption("三十二分", 16)
+)
 
 class MainActivity : ComponentActivity() {
     private val engine = MetronomeEngine()
@@ -66,42 +108,46 @@ class MainActivity : ComponentActivity() {
 fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     var isPlaying by remember { mutableStateOf(false) }
     var bpm by remember { mutableIntStateOf(120) }
-    var beatsPerMeasure by remember { mutableIntStateOf(4) }
-    var subdivision by remember { mutableIntStateOf(1) } // 1,2,3,4
+    var selectedTimeSig by remember { mutableStateOf(TIME_SIGNATURES[2]) } // 4/4
+    var selectedNoteIndex by remember { mutableIntStateOf(1) } // 四分
     var activeBeat by remember { mutableIntStateOf(-1) }
     var pulseTrigger by remember { mutableStateOf(false) }
 
-    // 每拍獨立音高 (Hz) 與靜音狀態（最多支援 12 拍）
+    var subPitchHz by remember { mutableFloatStateOf(740f) }
+    var subMuted by remember { mutableStateOf(false) }
+
     val beatFreqs = remember {
         mutableStateListOf<Float>().apply {
-            repeat(12) { idx -> add(if (idx == 0) 1250f else 880f) }
+            repeat(16) { idx -> add(if (idx == 0) 1250f else 880f) }
         }
     }
     val beatMutes = remember {
-        mutableStateListOf<Boolean>().apply { repeat(12) { add(false) } }
+        mutableStateListOf<Boolean>().apply { repeat(16) { add(false) } }
     }
     var selectedBeatForEdit by remember { mutableStateOf<Int?>(0) }
 
-    // Tap Tempo (8 下計算)
     val tapTimes = remember { mutableStateListOf<Long>() }
     val tapRequired = 8
 
-    // 同步狀態至音訊引擎
-    LaunchedEffect(bpm, beatsPerMeasure, subdivision) {
+    fun syncEngine() {
         engine.bpm = bpm
-        engine.beatsPerMeasure = beatsPerMeasure
-        engine.subdivision = subdivision
+        engine.beatsPerMeasure = selectedTimeSig.beats
+        engine.beatUnit = selectedTimeSig.unit
+        engine.subdivision = NOTE_OPTIONS[selectedNoteIndex].multiplier
+        engine.subPitchHz = subPitchHz
+        engine.subMuted = subMuted
+        engine.beatFrequencies = beatFreqs.toFloatArray()
+        engine.beatMuted = beatMutes.toBooleanArray()
+    }
+
+    LaunchedEffect(bpm, selectedTimeSig, selectedNoteIndex, subPitchHz, subMuted) {
+        syncEngine()
     }
     LaunchedEffect(Unit) {
         engine.onTick = { beatIndex, subIndex ->
             activeBeat = beatIndex
             if (subIndex == 0) pulseTrigger = !pulseTrigger
         }
-    }
-
-    fun syncBeatArrays() {
-        engine.beatFrequencies = beatFreqs.toFloatArray()
-        engine.beatMuted = beatMutes.toBooleanArray()
     }
 
     val ringScale by animateFloatAsState(
@@ -113,37 +159,22 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(Color(0xFF140B10), ObsidianBg, Color(0xFF070609)))
-            )
-            .padding(horizontal = 20.dp, vertical = 18.dp),
+            .background(Brush.verticalGradient(listOf(Color(0xFF140B10), ObsidianBg, Color(0xFF070609))))
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 頂部標題
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "RONOVA · 死之執政",
-                color = GoldMuted,
-                fontSize = 12.sp,
-                letterSpacing = 3.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "節拍器",
-                color = TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 2.sp
-            )
+            Text("RONOVA · 死之執政", color = GoldMuted, fontSize = 12.sp, letterSpacing = 3.sp)
+            Text("節拍器 (${selectedTimeSig.label})", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         }
 
-        // 中央日蝕赤紅脈衝圓環 + BPM 顯示
+        // 中央脈衝圓環
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(210.dp)
+                .size(180.dp)
                 .scale(ringScale)
                 .clip(CircleShape)
                 .border(
@@ -161,239 +192,192 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 )
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "$bpm",
-                    color = TextPrimary,
-                    fontSize = 64.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "BPM",
-                    color = GoldMuted,
-                    fontSize = 13.sp,
-                    letterSpacing = 3.sp
-                )
+                Text("$bpm", color = TextPrimary, fontSize = 58.sp, fontWeight = FontWeight.Bold)
+                Text("BPM", color = GoldMuted, fontSize = 12.sp, letterSpacing = 3.sp)
             }
         }
 
-        // BPM 滑桿與 +/- 微調
+        // BPM 滑桿 + (-10 / -5 / -1 / +1 / +5 / +10)
+        Slider(
+            value = bpm.toFloat(),
+            onValueChange = { bpm = it.roundToInt() },
+            valueRange = 30f..300f,
+            colors = SliderDefaults.colors(thumbColor = CrimsonGlow, activeTrackColor = CrimsonMain)
+        )
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            OutlinedButton(
-                onClick = { bpm = (bpm - 1).coerceAtLeast(30) },
-                border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.5f)),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text("-", color = GoldMuted, fontSize = 20.sp)
-            }
-            Slider(
-                value = bpm.toFloat(),
-                onValueChange = { bpm = it.roundToInt() },
-                valueRange = 30f..300f,
-                colors = SliderDefaults.colors(
-                    thumbColor = CrimsonGlow,
-                    activeTrackColor = CrimsonMain,
-                    inactiveTrackColor = SurfaceDark
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
-            )
-            OutlinedButton(
-                onClick = { bpm = (bpm + 1).coerceAtMost(300) },
-                border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.5f)),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text("+", color = GoldMuted, fontSize = 20.sp)
-            }
-        }
-
-        // 菱形拍點燈號（點擊單一拍點即可調整該拍音高）
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = "點擊拍點以獨立調節音高 (Hz)",
-                color = TextSub,
-                fontSize = 11.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                for (i in 0 until beatsPerMeasure) {
-                    val isActive = isPlaying && activeBeat == i
-                    val isSelected = selectedBeatForEdit == i
-                    val isMuted = beatMutes[i]
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(if (i == 0) 36.dp else 30.dp)
-                            .rotate(45f)
-                            .background(
-                                color = when {
-                                    isMuted -> Color(0xFF232028)
-                                    isActive && i == 0 -> CrimsonGlow
-                                    isActive -> CrimsonMain
-                                    else -> SurfaceDark
-                                },
-                                shape = RoundedCornerShape(4.dp)
-                            )
-                            .border(
-                                width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) GoldMuted else CrimsonMain.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(4.dp)
-                            )
-                            .clickable { selectedBeatForEdit = i }
-                    ) {
-                        Text(
-                            text = "${i + 1}",
-                            color = if (isMuted) TextSub else TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.rotate(-45f)
-                        )
-                    }
-                }
-            }
-
-            // 單拍音高調整面板
-            selectedBeatForEdit?.takeIf { it < beatsPerMeasure }?.let { idx ->
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    color = SurfaceDark,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
+            listOf(-10, -5, -1, 1, 5, 10).forEach { delta ->
+                val label = if (delta > 0) "+$delta" else "$delta"
+                OutlinedButton(
+                    onClick = { bpm = (bpm + delta).coerceIn(30, 300) },
+                    border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.5f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "第 ${idx + 1} 拍音高：${beatFreqs[idx].roundToInt()} Hz",
-                                color = GoldMuted,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            TextButton(
-                                onClick = {
-                                    beatMutes[idx] = !beatMutes[idx]
-                                    syncBeatArrays()
-                                }
-                            ) {
-                                Text(
-                                    text = if (beatMutes[idx]) "已靜音 (點此恢復)" else "設為靜音",
-                                    color = if (beatMutes[idx]) CrimsonGlow else TextSub,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                        Slider(
-                            value = beatFreqs[idx],
-                            onValueChange = {
-                                beatFreqs[idx] = it
-                                syncBeatArrays()
-                            },
-                            valueRange = 220f..2200f,
-                            enabled = !beatMutes[idx],
-                            colors = SliderDefaults.colors(
-                                thumbColor = GoldMuted,
-                                activeTrackColor = CrimsonMain
-                            )
-                        )
-                    }
+                    Text(label, color = GoldMuted, fontSize = 13.sp)
                 }
             }
         }
 
-        // 拍號 & 音符細分選擇器
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 拍號
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("拍號 ", color = TextSub, fontSize = 13.sp)
-                listOf(2, 3, 4, 5, 6, 8).forEach { b ->
-                    val selected = beatsPerMeasure == b
-                    Text(
-                        text = "$b",
-                        color = if (selected) ObsidianBg else TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        // 拍號選擇（橫向捲動）
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text("拍號", color = TextSub, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TIME_SIGNATURES.forEach { sig ->
+                    val selected = sig == selectedTimeSig
+                    Box(
                         modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(if (selected) GoldMuted else SurfaceDark)
                             .clickable {
-                                beatsPerMeasure = b
-                                if ((selectedBeatForEdit ?: 0) >= b) selectedBeatForEdit = 0
+                                selectedTimeSig = sig
+                                if ((selectedBeatForEdit ?: 0) >= sig.beats) selectedBeatForEdit = 0
                             }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(sig.label, color = if (selected) ObsidianBg else TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+
+        // 音符細分選擇（橫向捲動）
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text("音符細分", color = TextSub, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                NOTE_OPTIONS.forEachIndexed { idx, opt ->
+                    val selected = idx == selectedNoteIndex
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) CrimsonMain else SurfaceDark)
+                            .border(1.dp, if (selected) CrimsonGlow else GoldMuted.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .clickable { selectedNoteIndex = idx }
+                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                    ) {
+                        Text(opt.label, color = TextPrimary, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // 菱形拍點燈號
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        ) {
+            for (i in 0 until selectedTimeSig.beats) {
+                val isActive = isPlaying && activeBeat == i
+                val isSelected = selectedBeatForEdit == i
+                val isMuted = beatMutes[i]
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(if (i == 0) 36.dp else 30.dp)
+                        .rotate(45f)
+                        .background(
+                            color = when {
+                                isMuted -> Color(0xFF232028)
+                                isActive && i == 0 -> CrimsonGlow
+                                isActive -> CrimsonMain
+                                else -> SurfaceDark
+                            },
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                        .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) GoldMuted else CrimsonMain.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(4.dp)
+                        )
+                        .clickable { selectedBeatForEdit = i }
+                ) {
+                    Text(
+                        "${i + 1}",
+                        color = if (isMuted) TextSub else TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.rotate(-45f)
                     )
                 }
             }
         }
 
-        // 音符細分（四分、八分、三連音、十六分）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val options = listOf(1 to "四分", 2 to "八分", 3 to "三連音", 4 to "十六分")
-            options.forEach { (value, label) ->
-                val selected = subdivision == value
-                OutlinedButton(
-                    onClick = { subdivision = value },
-                    border = BorderStroke(1.dp, if (selected) CrimsonGlow else GoldMuted.copy(alpha = 0.35f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = if (selected) CrimsonMain.copy(alpha = 0.35f) else SurfaceDark
-                    ),
-                    contentPadding = PaddingValues(vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(label, color = TextPrimary, fontSize = 12.sp)
+        // 單拍 Click 音高（含 +-440Hz）+ 獨立細分拍音高面板
+        selectedBeatForEdit?.takeIf { it < selectedTimeSig.beats }?.let { idx ->
+            Surface(
+                color = SurfaceDark,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("第 ${idx + 1} 拍 Click：${beatFreqs[idx].roundToInt()} Hz", color = GoldMuted, fontSize = 13.sp)
+                        TextButton(onClick = { beatMutes[idx] = !beatMutes[idx]; syncEngine() }) {
+                            Text(if (beatMutes[idx]) "已靜音" else "靜音", color = if (beatMutes[idx]) CrimsonGlow else TextSub, fontSize = 12.sp)
+                        }
+                    }
+                    Slider(
+                        value = beatFreqs[idx],
+                        onValueChange = { beatFreqs[idx] = it; syncEngine() },
+                        valueRange = 60f..2640f,
+                        enabled = !beatMutes[idx],
+                        colors = SliderDefaults.colors(thumbColor = GoldMuted, activeTrackColor = CrimsonMain)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { beatFreqs[idx] = (beatFreqs[idx] - 440f).coerceIn(60f, 2640f); syncEngine() },
+                            border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                        ) { Text("-440Hz", color = GoldMuted, fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = { beatFreqs[idx] = (beatFreqs[idx] + 440f).coerceIn(60f, 2640f); syncEngine() },
+                            border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                        ) { Text("+440Hz", color = GoldMuted, fontSize = 12.sp) }
+                    }
+
+                    HorizontalDivider(color = GoldMuted.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 4.dp))
+
+                    // 獨立細分拍/子拍音高（不隨主拍變動）
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("細分拍/子拍音高：${subPitchHz.roundToInt()} Hz", color = TextPrimary, fontSize = 13.sp)
+                        TextButton(onClick = { subMuted = !subMuted; syncEngine() }) {
+                            Text(if (subMuted) "子拍已靜音" else "子拍靜音", color = if (subMuted) CrimsonGlow else TextSub, fontSize = 12.sp)
+                        }
+                    }
+                    Slider(
+                        value = subPitchHz,
+                        onValueChange = { subPitchHz = it; syncEngine() },
+                        valueRange = 60f..2640f,
+                        enabled = !subMuted,
+                        colors = SliderDefaults.colors(thumbColor = CrimsonGlow, activeTrackColor = GoldMuted)
+                    )
                 }
             }
         }
 
-        // 底部 Play / Stop 與 Tap 8下按鈕
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        // TAP (8下) + PLAY / STOP
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
                 onClick = {
                     val now = System.currentTimeMillis()
-                    if (tapTimes.isNotEmpty() && now - tapTimes.last() > 2500L) {
-                        tapTimes.clear()
-                    }
+                    if (tapTimes.isNotEmpty() && now - tapTimes.last() > 2500L) tapTimes.clear()
                     tapTimes.add(now)
-                    if (tapTimes.size > tapRequired) {
-                        tapTimes.removeAt(0)
-                    }
+                    if (tapTimes.size > tapRequired) tapTimes.removeAt(0)
                     if (tapTimes.size >= 2) {
-                        val totalDiff = tapTimes.last() - tapTimes.first()
-                        val avgDiff = totalDiff.toDouble() / (tapTimes.size - 1)
-                        if (avgDiff > 0) {
-                            bpm = (60_000.0 / avgDiff).roundToInt().coerceIn(30, 300)
-                        }
+                        val avgDiff = (tapTimes.last() - tapTimes.first()).toDouble() / (tapTimes.size - 1)
+                        if (avgDiff > 0) bpm = (60_000.0 / avgDiff).roundToInt().coerceIn(30, 300)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = SurfaceDark),
                 border = BorderStroke(1.dp, GoldMuted),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(54.dp)
+                modifier = Modifier.weight(1f).height(54.dp)
             ) {
-                val countText = if (tapTimes.isEmpty()) "TAP" else "TAP (${tapTimes.size}/8)"
-                Text(countText, color = GoldMuted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (tapTimes.isEmpty()) "TAP" else "TAP (${tapTimes.size}/8)", color = GoldMuted, fontSize = 15.sp)
             }
 
             Button(
@@ -403,25 +387,15 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                         isPlaying = false
                         activeBeat = -1
                     } else {
-                        syncBeatArrays()
+                        syncEngine()
                         engine.start()
                         isPlaying = true
                     }
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isPlaying) Color(0xFF4B1218) else CrimsonMain
-                ),
-                modifier = Modifier
-                    .weight(1.4f)
-                    .height(54.dp)
+                colors = ButtonDefaults.buttonColors(containerColor = if (isPlaying) Color(0xFF4B1218) else CrimsonMain),
+                modifier = Modifier.weight(1.4f).height(54.dp)
             ) {
-                Text(
-                    text = if (isPlaying) "STOP" else "PLAY",
-                    color = TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp
-                )
+                Text(if (isPlaying) "STOP" else "PLAY", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
