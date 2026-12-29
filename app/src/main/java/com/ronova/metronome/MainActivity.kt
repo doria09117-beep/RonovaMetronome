@@ -6,7 +6,9 @@ import android.os.Bundle
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -46,6 +48,9 @@ private val CrimsonGlow = Color(0xFFFF3B4E)
 private val GoldMuted = Color(0xFFC9A66B)
 private val TextPrimary = Color(0xFFF3EFEA)
 private val TextSub = Color(0xFF9C928E)
+
+// 若你的 res/raw 裡有實際語音檔，把對應 R.raw.xxx 放進這裡
+private val RONOVA_VOICE_RES_IDS: List<Int> = emptyList()
 
 data class TimeSignatureOption(val label: String, val beats: Int, val unit: Int)
 data class NoteOption(val label: String, val multiplier: Int)
@@ -109,9 +114,7 @@ class MainActivity : ComponentActivity() {
                     RonovaMetronomeScreen(engine)
 
                     if (showSplash) {
-                        RonovaSplashVideoOverlay(
-                            onFinished = { showSplash = false }
-                        )
+                        RonovaSplashVideoOverlay(onFinished = { showSplash = false })
                     }
                 }
             }
@@ -129,6 +132,7 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
     val context = LocalContext.current
     var fadeOutStarted by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var durationMs by remember { mutableIntStateOf(14_000) }
 
     val overlayAlpha by animateFloatAsState(
         targetValue = if (fadeOutStarted) 0f else 1f,
@@ -138,8 +142,22 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
 
     LaunchedEffect(fadeOutStarted) {
         if (fadeOutStarted) {
-            delay(920)
+            val steps = 18
+            for (i in steps downTo 0) {
+                val vol = i / steps.toFloat()
+                runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+                delay(50L)
+            }
+            runCatching { mediaPlayerRef?.stop() }
             onFinished()
+        }
+    }
+
+    LaunchedEffect(durationMs) {
+        val fadeDelay = (durationMs - 950L).coerceAtLeast(500L)
+        delay(fadeDelay)
+        if (!fadeOutStarted) {
+            fadeOutStarted = true
         }
     }
 
@@ -157,6 +175,7 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
                     setVideoURI(uri)
                     setOnPreparedListener { mp ->
                         mediaPlayerRef = mp
+                        durationMs = mp.duration.takeIf { it > 0 } ?: 14_000
                         mp.setVolume(1f, 1f)
                         start()
                     }
@@ -171,14 +190,6 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
             }
         )
 
-        // 接近尾聲時自動觸發淡出（約 13.1s 開始淡出，配合 ~14s 影片）
-        LaunchedEffect(Unit) {
-            delay(13_100L)
-            if (!fadeOutStarted) {
-                fadeOutStarted = true
-            }
-        }
-
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -186,10 +197,7 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color(0x880B0A0F))
                 .border(1.dp, GoldMuted.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
-                .clickable {
-                    runCatching { mediaPlayerRef?.setVolume(0f, 0f) }
-                    fadeOutStarted = true
-                }
+                .clickable { fadeOutStarted = true }
                 .padding(horizontal = 14.dp, vertical = 6.dp)
         ) {
             Text("跳過", color = TextPrimary, fontSize = 12.sp)
@@ -199,15 +207,87 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
 
 @Composable
 fun RonovaMetronomeScreen(engine: MetronomeEngine) {
+    val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
     var bpm by remember { mutableIntStateOf(120) }
-    var selectedTimeSig by remember { mutableStateOf(TIME_SIGNATURES[2]) } // 4/4
-    var selectedNoteIndex by remember { mutableIntStateOf(1) } // 四分
+    var selectedTimeSig by remember { mutableStateOf(TIME_SIGNATURES[2]) }
+    var selectedNoteIndex by remember { mutableIntStateOf(1) }
     var activeBeat by remember { mutableIntStateOf(-1) }
     var pulseTrigger by remember { mutableStateOf(false) }
 
     var subPitchHz by remember { mutableFloatStateOf(740f) }
     var subMuted by remember { mutableStateOf(false) }
+
+    // 頭像點擊動畫與防前 3 次重複語音佇列
+    var avatarPressed by remember { mutableStateOf(false) }
+    var avatarPulseKey by remember { mutableIntStateOf(0) }
+    var voiceStatus by remember { mutableStateOf("點擊頭像聽若娜瓦語音") }
+    val recentVoiceHistory = remember { ArrayDeque<Int>() }
+    var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    val avatarScale by animateFloatAsState(
+        targetValue = when {
+            avatarPressed -> 0.88f
+            avatarPulseKey % 2 == 1 -> 1.05f
+            else -> 1.0f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "avatarScale"
+    )
+
+    LaunchedEffect(avatarPulseKey) {
+        if (avatarPulseKey > 0) {
+            delay(180L)
+            avatarPulseKey = 0
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                activeVoicePlayer?.stop()
+                activeVoicePlayer?.release()
+            }
+        }
+    }
+
+    fun playRonovaVoiceNoRepeat3() {
+        avatarPulseKey++
+        if (RONOVA_VOICE_RES_IDS.isEmpty()) {
+            voiceStatus = "尚未放入語音檔 (res/raw)"
+            return
+        }
+        val total = RONOVA_VOICE_RES_IDS.size
+        val blocked = if (total > 3) recentVoiceHistory.takeLast(3).toSet() else recentVoiceHistory.takeLast(1).toSet()
+        val candidates = (0 until total).filter { it !in blocked }.ifEmpty { (0 until total).toList() }
+        val chosenIdx = candidates.random()
+
+        recentVoiceHistory.addLast(chosenIdx)
+        while (recentVoiceHistory.size > 3) {
+            recentVoiceHistory.removeFirst()
+        }
+
+        runCatching {
+            activeVoicePlayer?.stop()
+            activeVoicePlayer?.release()
+        }
+        val mp = MediaPlayer.create(context, RONOVA_VOICE_RES_IDS[chosenIdx])
+        activeVoicePlayer = mp
+        if (mp != null) {
+            voiceStatus = "語音 #${chosenIdx + 1}"
+            mp.setOnCompletionListener {
+                runCatching { it.release() }
+                if (activeVoicePlayer === it) activeVoicePlayer = null
+                voiceStatus = "點擊頭像聽若娜瓦語音"
+            }
+            mp.start()
+        } else {
+            voiceStatus = "語音播放失敗"
+        }
+    }
 
     val beatFreqs = remember {
         mutableStateListOf<Float>().apply {
@@ -250,30 +330,22 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     )
 
     Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
-        // 1. 若娜瓦立繪背景（壓暗處理，避免喧賓奪主）
         Image(
             painter = painterResource(id = R.drawable.ronova_bg),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(0.32f)
+            modifier = Modifier.fillMaxSize().alpha(0.30f)
         )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            Color(0xCC0B0A0F),
-                            Color(0x99140B10),
-                            Color(0xE6070609)
-                        )
+                        listOf(Color(0xCC0B0A0F), Color(0x99140B10), Color(0xE6070609))
                     )
                 )
         )
 
-        // 2. 節拍器主畫面
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -282,9 +354,42 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("RONOVA · 死之執政", color = GoldMuted, fontSize = 12.sp, letterSpacing = 3.sp)
-                Text("節拍器 (${selectedTimeSig.label})", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            // 頂部標題 + 若娜瓦圓角正方形頭像
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("RONOVA · 死之執政", color = GoldMuted, fontSize = 12.sp, letterSpacing = 3.sp)
+                    Text("節拍器 (${selectedTimeSig.label})", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(voiceStatus, color = TextSub, fontSize = 11.sp)
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .scale(avatarScale)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(
+                            width = if (avatarPulseKey > 0) 2.5.dp else 1.5.dp,
+                            color = if (avatarPulseKey > 0) CrimsonGlow else GoldMuted,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable {
+                            avatarPressed = true
+                            playRonovaVoiceNoRepeat3()
+                            avatarPressed = false
+                        }
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ronova_avatar),
+                        contentDescription = "若娜瓦頭像",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             Box(
