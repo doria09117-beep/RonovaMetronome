@@ -14,10 +14,10 @@ class MetronomeEngine {
     private var workerThread: Thread? = null
 
     @Volatile var bpm: Int = 120
-    @Volatile var beatsPerMeasure: Int = 4          // 分子（每小節拍數）
-    @Volatile var beatUnit: Int = 4                // 分母（如 2, 4, 8, 16）
-    @Volatile var subdivision: Int = 1             // 細分倍率：1,2,3,4,5,6,7,8,12,16
-    @Volatile var subPitchHz: Float = 740f         // 獨立的細分拍/子拍音高
+    @Volatile var beatsPerMeasure: Int = 4
+    @Volatile var beatUnit: Int = 4
+    @Volatile var subdivision: Int = 1
+    @Volatile var subPitchHz: Float = 740f
     @Volatile var subMuted: Boolean = false
     @Volatile var beatFrequencies: FloatArray = FloatArray(16) { if (it == 0) 1200f else 880f }
     @Volatile var beatMuted: BooleanArray = BooleanArray(16) { false }
@@ -45,6 +45,7 @@ class MetronomeEngine {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .setBufferSizeInBytes(maxOf(minBuf, sampleRate / 8))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
@@ -75,15 +76,19 @@ class MetronomeEngine {
     fun start() {
         if (isRunning) return
         ensureTrack()
+        val track = audioTrack ?: return
+
         isRunning = true
 
-        val track = audioTrack ?: return
-        // 修掉 #7：先寫入第一拍 PCM 再 play()，避免首拍被吃掉
+        // 暖機靜音 + 預寫第一拍，再啟動播放，避免首拍被硬體吃掉
+        val warmupSilence = ShortArray(sampleRate * 8 / 1000)
+        track.write(warmupSilence, 0, warmupSilence.size, AudioTrack.WRITE_BLOCKING)
+
         val firstFreq = beatFrequencies.getOrElse(0) { 1200f }
         val firstMuted = beatMuted.getOrElse(0) { false }
         val firstPcm = if (!firstMuted) generateClickPcm(firstFreq, isMainBeat = true, isFirstBeat = true) else ShortArray(0)
         if (firstPcm.isNotEmpty()) {
-            track.write(firstPcm, 0, firstPcm.size)
+            track.write(firstPcm, 0, firstPcm.size, AudioTrack.WRITE_BLOCKING)
         }
         track.play()
 
@@ -94,7 +99,6 @@ class MetronomeEngine {
             var currentSub = 0
             var nextTickNs = System.nanoTime()
 
-            // 第一拍已經在 start() 預寫並播放，先觸發 UI 並排程下一細分
             onTick?.invoke(0, 0)
             val firstStepNs = (60_000_000_000.0 / (bpm.coerceIn(30, 300) * safeSub)).toLong()
             nextTickNs += firstStepNs
@@ -122,7 +126,6 @@ class MetronomeEngine {
                     subMuted || beatMuted.getOrElse(bIdx) { false }
                 }
 
-                // 等待到精準時間點再寫音訊與通知 UI
                 while (isRunning) {
                     val remainNs = nextTickNs - System.nanoTime()
                     if (remainNs <= 0L) break
@@ -142,7 +145,7 @@ class MetronomeEngine {
                     ShortArray(0)
                 }
                 if (clickPcm.isNotEmpty()) {
-                    track.write(clickPcm, 0, clickPcm.size)
+                    track.write(clickPcm, 0, clickPcm.size, AudioTrack.WRITE_BLOCKING)
                 }
 
                 val stepDurationNs = (60_000_000_000.0 / (bpm.coerceIn(30, 300) * loopSub)).toLong()
