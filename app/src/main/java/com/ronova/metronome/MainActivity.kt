@@ -50,7 +50,13 @@ private val TextPrimary = Color(0xFFF3EFEA)
 private val TextSub = Color(0xFF9C928E)
 
 // 若你的 res/raw 裡有實際語音檔，把對應 R.raw.xxx 放進這裡
-private val RONOVA_VOICE_RES_IDS: List<Int> = emptyList()
+private val RONOVA_VOICE_RES_IDS: List<Int> = listOf(
+    R.raw.vo_ronova_1,
+    R.raw.vo_ronova_2,
+    R.raw.vo_ronova_3,
+    R.raw.vo_ronova_4,
+    R.raw.vo_ronova_5
+)
 
 data class TimeSignatureOption(val label: String, val beats: Int, val unit: Int)
 data class NoteOption(val label: String, val multiplier: Int)
