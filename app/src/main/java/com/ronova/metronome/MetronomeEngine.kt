@@ -30,7 +30,7 @@ class MetronomeEngine {
     @Volatile var beatFrequencies: FloatArray = FloatArray(16) { if (it == 0) 1200f else 880f }
     @Volatile var beatMuted: BooleanArray = BooleanArray(16) { false }
 
-    // v1.2：死之領域接力式動態變速 / 變拍號規則（先完成 A 再接續 B；跑完停留在最後一段）
+    // v1.3：死之領域接力式動態變速 / 變拍號規則（先完成 A 再接續 B；跑完停留在最後一段）
     @Volatile var enableTempoRules: Boolean = false
     @Volatile var tempoRules: List<TempoChangeRule> = emptyList()
 
@@ -38,14 +38,13 @@ class MetronomeEngine {
     var onMeasureChange: ((measureNumber: Int, bpm: Int, beatsPerMeasure: Int, beatUnit: Int) -> Unit)? = null
     var onRuleProgress: ((activeRuleIndex: Int, measureInRule: Int, totalRules: Int) -> Unit)? = null
 
-    private fun ensureTrack() {
-        if (audioTrack != null) return
+    private fun createTrack(): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        audioTrack = AudioTrack.Builder()
+        return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -59,28 +58,28 @@ class MetronomeEngine {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .setBufferSizeInBytes(maxOf(minBuf, sampleRate / 8))
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
+            .setBufferSizeInBytes(maxOf(minBuf, sampleRate / 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
     }
 
     private fun generateClickPcm(freqHz: Float, isMainBeat: Boolean, isFirstBeat: Boolean): ShortArray {
-        val durationMs = if (isMainBeat) 42 else 24
+        val durationMs = if (isMainBeat) 55 else 28
         val numSamples = (sampleRate * durationMs / 1000).coerceAtLeast(1)
         val buffer = ShortArray(numSamples)
         val volume = when {
-            isFirstBeat && isMainBeat -> 0.95
-            isMainBeat -> 0.72
+            isFirstBeat && isMainBeat -> 0.98
+            isMainBeat -> 0.75
             else -> 0.45
         }
-        val decay = if (isMainBeat) 75.0 else 115.0
+        val decay = if (isMainBeat) 65.0 else 110.0
         val safeFreq = freqHz.coerceIn(60f, 4000f)
         for (i in 0 until numSamples) {
             val t = i.toDouble() / sampleRate
             val wave = sin(2.0 * PI * safeFreq * t) + 0.35 * sin(2.0 * PI * safeFreq * 2.1 * t)
             val env = exp(-decay * t)
-            val sample = (wave * env * volume * Short.MAX_VALUE * 0.75).toInt()
+            val sample = (wave * env * volume * Short.MAX_VALUE * 0.78).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             buffer[i] = sample.toShort()
         }
@@ -102,14 +101,16 @@ class MetronomeEngine {
 
     fun start() {
         if (isRunning) return
-        ensureTrack()
-        val track = audioTrack ?: return
 
+        // 每次啟動重建乾淨的 AudioTrack，避免冷啟動/殘留狀態吃掉首拍
+        runCatching {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.release()
+        }
+        val track = createTrack()
+        audioTrack = track
         isRunning = true
-
-        // 避免上次 stop() 後殘留狀態影響第一拍
-        track.pause()
-        track.flush()
 
         val initialRules = if (enableTempoRules) tempoRules else emptyList()
         var ruleIndex = 0
@@ -121,17 +122,10 @@ class MetronomeEngine {
             measuresInCurrentRule = 1
         }
 
-        // 先啟動 AudioTrack 再寫入暖機靜音與第一拍 Click，減少低延遲串流吞掉首拍的機率
+        // 先寫入約 80ms 近乎無聲的喚醒緩衝並 play()，讓輸出通道先醒來
+        val wakeupSilence = ShortArray(sampleRate * 80 / 1000)
+        track.write(wakeupSilence, 0, wakeupSilence.size, AudioTrack.WRITE_BLOCKING)
         track.play()
-        val warmupSilence = ShortArray(sampleRate * 18 / 1000)
-        track.write(warmupSilence, 0, warmupSilence.size, AudioTrack.WRITE_BLOCKING)
-
-        val firstFreq = beatFrequencies.getOrElse(0) { 1200f }
-        val firstMuted = beatMuted.getOrElse(0) { false }
-        val firstPcm = if (!firstMuted) generateClickPcm(firstFreq, isMainBeat = true, isFirstBeat = true) else ShortArray(0)
-        if (firstPcm.isNotEmpty()) {
-            track.write(firstPcm, 0, firstPcm.size, AudioTrack.WRITE_BLOCKING)
-        }
 
         workerThread = Thread {
             val safeBeats = beatsPerMeasure.coerceIn(1, 16)
@@ -139,9 +133,7 @@ class MetronomeEngine {
             var currentMeasure = 1
             var currentBeat = 0
             var currentSub = 0
-            var nextTickNs = System.nanoTime()
 
-            onTick?.invoke(0, 0)
             onMeasureChange?.invoke(currentMeasure, bpm, safeBeats, beatUnit)
             onRuleProgress?.invoke(
                 if (initialRules.isEmpty()) -1 else ruleIndex,
@@ -149,8 +141,17 @@ class MetronomeEngine {
                 initialRules.size
             )
 
-            val firstStepNs = (60_000_000_000.0 / (bpm.coerceIn(30, 300) * safeSub)).toLong()
-            nextTickNs += firstStepNs
+            // 第 1 拍第 1 下：直接走同一套管線寫入並觸發 onTick，不再在 start() 額外寫一次
+            val firstFreq = beatFrequencies.getOrElse(0) { 1200f }
+            val firstMuted = beatMuted.getOrElse(0) { false }
+            onTick?.invoke(0, 0)
+            if (!firstMuted) {
+                val firstPcm = generateClickPcm(firstFreq, isMainBeat = true, isFirstBeat = true)
+                track.write(firstPcm, 0, firstPcm.size, AudioTrack.WRITE_BLOCKING)
+            }
+
+            var nextTickNs = System.nanoTime() +
+                (60_000_000_000.0 / (bpm.coerceIn(30, 300) * safeSub)).toLong()
 
             currentSub++
             if (currentSub >= safeSub) {
@@ -245,13 +246,15 @@ class MetronomeEngine {
         isRunning = false
         workerThread?.join(300)
         workerThread = null
-        audioTrack?.pause()
-        audioTrack?.flush()
+        runCatching {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.release()
+        }
+        audioTrack = null
     }
 
     fun release() {
         stop()
-        audioTrack?.release()
-        audioTrack = null
     }
 }
