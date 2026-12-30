@@ -9,10 +9,10 @@ import kotlin.math.sin
 
 data class TempoChangeRule(
     val id: String,
-    val afterMeasure: Int,      // 例如 4 表示第 4 小節結束後、進入第 5 小節時生效
-    val bpm: Int?,              // null 表示不改 BPM
-    val beatsPerMeasure: Int?,  // null 表示不改拍號分子
-    val beatUnit: Int? = null     // 可選：拍號分母
+    val afterMeasure: Int,          // 例如 4 表示第 4 小節結束後、進入第 5 小節時生效
+    val bpmDelta: Int? = null,        // 可疊加 BPM 變化量（例如 +20、-15），null 表示不改 BPM
+    val beatsPerMeasure: Int? = null, // 拍號分子（例如 6/8 的 6），null 表示不改拍號
+    val beatUnit: Int? = null         // 拍號分母（例如 6/8 的 8），null 表示不改拍號
 )
 
 class MetronomeEngine {
@@ -112,6 +112,9 @@ class MetronomeEngine {
             var currentSub = 0
             var nextTickNs = System.nanoTime()
 
+            // 記錄「已經觸發過」的規則 ID，避免同一輪重複疊加；停止重啟後會重新開始
+            val appliedRuleIds = mutableSetOf<String>()
+
             onTick?.invoke(0, 0)
             onMeasureChange?.invoke(currentMeasure, bpm, safeBeats, beatUnit)
 
@@ -180,14 +183,35 @@ class MetronomeEngine {
                         currentMeasure++
 
                         if (enableTempoRules) {
-                            val matched = tempoRules.filter { it.afterMeasure == completedMeasure }
+                            // 依 afterMeasure 排序，並支援同一小節放多條可疊加規則
+                            val matched = tempoRules
+                                .filter { it.afterMeasure == completedMeasure && it.id !in appliedRuleIds }
                             if (matched.isNotEmpty()) {
+                                var changed = false
                                 matched.forEach { rule ->
-                                    rule.bpm?.let { bpm = it.coerceIn(30, 300) }
-                                    rule.beatsPerMeasure?.let { beatsPerMeasure = it.coerceIn(1, 16) }
-                                    rule.beatUnit?.let { beatUnit = it }
+                                    appliedRuleIds.add(rule.id)
+                                    rule.bpmDelta?.let { delta ->
+                                        bpm = (bpm + delta).coerceIn(30, 300)
+                                        changed = true
+                                    }
+                                    if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
+                                        beatsPerMeasure = rule.beatsPerMeasure.coerceIn(1, 16)
+                                        beatUnit = rule.beatUnit
+                                        changed = true
+                                    } else {
+                                        rule.beatsPerMeasure?.let {
+                                            beatsPerMeasure = it.coerceIn(1, 16)
+                                            changed = true
+                                        }
+                                        rule.beatUnit?.let {
+                                            beatUnit = it
+                                            changed = true
+                                        }
+                                    }
                                 }
-                                onMeasureChange?.invoke(currentMeasure, bpm, beatsPerMeasure, beatUnit)
+                                if (changed) {
+                                    onMeasureChange?.invoke(currentMeasure, bpm, beatsPerMeasure, beatUnit)
+                                }
                             }
                         }
                     }
