@@ -415,7 +415,13 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     )
 
     val domainBgId = remember(context) {
-        findDrawableResId(context, "ronava_bg2", "ronova_bg2", "ronova_bg")
+        findDrawableResId(context, "ronava_bg2", "ronova_bg")
+    }
+    val normalBgId = remember(context) {
+        findDrawableResId(context, "ronava_bg", "ronava_bg2")
+    }
+    val avatarResId = remember(context) {
+        findDrawableResId(context, "ronova_avatar", "ronava_bg")
     }
 
     Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
@@ -430,9 +436,9 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 colorFilter = ColorFilter.colorMatrix(domainMatrix),
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
+        } else if (normalBgId != 0) {
             Image(
-                painter = painterResource(id = R.drawable.ronava_bg),
+                painter = painterResource(id = normalBgId),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().alpha(0.30f)
@@ -505,55 +511,4 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                         .clip(RoundedCornerShape(14.dp))
                         .border(
                             width = if (avatarPulseKey > 0) 2.5.dp else 1.5.dp,
-                            color = if (avatarPulseKey > 0) CrimsonGlow else GoldMuted,
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        .clickable {
-                            avatarPressed = true
-                            playRonovaVoiceNoRepeat3()
-                            avatarPressed = false
-                        }
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ronova_avatar),
-                        contentDescription = tr("若娜瓦頭像", "若娜瓦头像"),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!inDeathDomain) {
-                    Button(
-                        onClick = { if (!isEnteringDomain) isEnteringDomain = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonMain, contentColor = TextPrimary),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(tr("死之領域", "死之领域"), fontWeight = FontWeight.Bold)
-                    }
-                }
-                OutlinedButton(
-                    onClick = { resetAllSettings() },
-                    border = BorderStroke(1.dp, CrimsonGlow.copy(alpha = 0.7f)),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceDark.copy(alpha = 0.85f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(tr("死之權能（重置）", "死之权能（重置）"), color = CrimsonGlow, fontSize = 12.sp)
-                }
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(180.dp)
-                    .scale(ringScale)
-                    .clip(CircleShape)
-                    .border(
-                        width = if (activeBeat == 0 && isPlaying) 3.dp else 1.5.dp,
-                        brush = Brush.radialGradient(listOf(CrimsonGlow, GoldMuted.copy(alpha = 0.6f))),
-                        shape = CircleShape
-                    )
-                    .background(
-                        Brush.radialGradient(
-                            list
+                            color = if (avatarPulse
