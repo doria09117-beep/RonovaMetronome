@@ -256,8 +256,10 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     fun tr(trad: String, simp: String) = if (isSimplified) simp else trad
 
     var inDeathDomain by remember { mutableStateOf(false) }
+    var flashColor by remember { mutableStateOf(Color.Red) }
     var flashAlpha by remember { mutableFloatStateOf(0f) }
     var isEnteringDomain by remember { mutableStateOf(false) }
+    var isTriggeringAuthority by remember { mutableStateOf(false) }
     var tempoRules by remember { mutableStateOf<List<TempoChangeRule>>(emptyList()) }
     var activeRuleIndex by remember { mutableIntStateOf(-1) }
     var measureInRule by remember { mutableIntStateOf(0) }
@@ -371,6 +373,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
 
     LaunchedEffect(isEnteringDomain) {
         if (isEnteringDomain) {
+            flashColor = Color.Red
             flashAlpha = 0.9f
             runCatching {
                 activeVoicePlayer?.stop()
@@ -382,6 +385,22 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
             delay(160L)
             inDeathDomain = true
             isEnteringDomain = false
+        }
+    }
+
+    LaunchedEffect(isTriggeringAuthority) {
+        if (isTriggeringAuthority) {
+            flashColor = Color.Black
+            flashAlpha = 0.96f
+            runCatching {
+                activeVoicePlayer?.stop()
+                activeVoicePlayer?.release()
+            }
+            activeVoicePlayer = playRawByName(context, "finger")
+            resetAllSettings()
+            delay(160L)
+            flashAlpha = 0f
+            isTriggeringAuthority = false
         }
     }
 
@@ -556,12 +575,12 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                     }
                 }
                 OutlinedButton(
-                    onClick = { resetAllSettings() },
+                    onClick = { if (!isTriggeringAuthority) isTriggeringAuthority = true },
                     border = BorderStroke(1.dp, CrimsonGlow.copy(alpha = 0.7f)),
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceDark.copy(alpha = 0.85f)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(tr("死之權能（重置）", "死之权能（重置）"), color = CrimsonGlow, fontWeight = FontWeight.Bold)
+                    Text(tr("死之權能", "死之权能"), color = CrimsonGlow, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -810,7 +829,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
         }
 
         if (flashAlpha > 0f) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Red.copy(alpha = flashAlpha)))
+            Box(modifier = Modifier.fillMaxSize().background(flashColor.copy(alpha = flashAlpha)))
         }
     }
 }
