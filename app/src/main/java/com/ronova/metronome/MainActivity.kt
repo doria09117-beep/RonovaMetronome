@@ -259,6 +259,9 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     var flashAlpha by remember { mutableFloatStateOf(0f) }
     var isEnteringDomain by remember { mutableStateOf(false) }
     var tempoRules by remember { mutableStateOf<List<TempoChangeRule>>(emptyList()) }
+    var activeRuleIndex by remember { mutableIntStateOf(-1) }
+    var measureInRule by remember { mutableIntStateOf(0) }
+    var totalRulesCount by remember { mutableIntStateOf(0) }
 
     var isPlaying by remember { mutableStateOf(false) }
     var bpm by remember { mutableIntStateOf(120) }
@@ -310,6 +313,9 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
         subPitchHz = 740f
         subMuted = false
         tempoRules = emptyList()
+        activeRuleIndex = -1
+        measureInRule = 0
+        totalRulesCount = 0
         for (i in 0 until 16) {
             beatFreqs[i] = if (i == 0) 1250f else 880f
             beatMutes[i] = false
@@ -335,6 +341,11 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
             if (matchedSig != null) {
                 selectedTimeSig = matchedSig
             }
+        }
+        engine.onRuleProgress = { ruleIdx, mInRule, total ->
+            activeRuleIndex = ruleIdx
+            measureInRule = mInRule
+            totalRulesCount = total
         }
     }
 
@@ -461,10 +472,18 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
             if (inDeathDomain) {
                 TempoRulesPanel(
                     isSimplified = isSimplified,
+                    isPlaying = isPlaying,
+                    activeRuleIndex = activeRuleIndex,
+                    measureInRule = measureInRule,
                     rules = tempoRules,
                     onAddRule = { newRule: TempoChangeRule -> tempoRules = tempoRules + newRule },
                     onRemoveRule = { ruleId: String -> tempoRules = tempoRules.filterNot { it.id == ruleId } },
-                    onClearRules = { tempoRules = emptyList() }
+                    onClearRules = {
+                        tempoRules = emptyList()
+                        activeRuleIndex = -1
+                        measureInRule = 0
+                        totalRulesCount = 0
+                    }
                 )
             }
 
@@ -800,12 +819,15 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
 @Composable
 private fun TempoRulesPanel(
     isSimplified: Boolean,
+    isPlaying: Boolean,
+    activeRuleIndex: Int,
+    measureInRule: Int,
     rules: List<TempoChangeRule>,
     onAddRule: (TempoChangeRule) -> Unit,
     onRemoveRule: (String) -> Unit,
     onClearRules: () -> Unit
 ) {
-    var afterMeasureText by remember { mutableStateOf("4") }
+    var durationText by remember { mutableStateOf("4") }
     var bpmDeltaText by remember { mutableStateOf("+20") }
     var selectedSig by remember { mutableStateOf<TimeSignatureOption?>(null) }
     var sigMenuExpanded by remember { mutableStateOf(false) }
@@ -823,7 +845,7 @@ private fun TempoRulesPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (isSimplified) "死之领域 · 可叠加变速/变拍号" else "死之領域 · 可疊加變速/變拍號",
+                    if (isSimplified) "死之领域 · 接力变速/变拍号（A→B）" else "死之領域 · 接力變速/變拍號（A→B）",
                     color = CrimsonGlow,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
@@ -837,9 +859,9 @@ private fun TempoRulesPanel(
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
-                    value = afterMeasureText,
-                    onValueChange = { afterMeasureText = it.filter(Char::isDigit) },
-                    label = { Text(if (isSimplified) "第N小节后" else "第N小節後", fontSize = 10.sp) },
+                    value = durationText,
+                    onValueChange = { durationText = it.filter(Char::isDigit) },
+                    label = { Text(if (isSimplified) "持续小节" else "持續小節", fontSize = 10.sp) },
                     singleLine = true,
                     modifier = Modifier.weight(0.95f)
                 )
@@ -897,7 +919,7 @@ private fun TempoRulesPanel(
                 }
                 Button(
                     onClick = {
-                        val afterM = afterMeasureText.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                        val durationM = durationText.toIntOrNull()?.coerceAtLeast(1) ?: 1
                         val trimmed = bpmDeltaText.trim()
                         val delta = if (trimmed.isEmpty()) null else trimmed.toIntOrNull()
                         val sig = selectedSig
@@ -905,7 +927,7 @@ private fun TempoRulesPanel(
                             onAddRule(
                                 TempoChangeRule(
                                     id = "${System.nanoTime()}",
-                                    afterMeasure = afterM,
+                                    durationMeasures = durationM,
                                     bpmDelta = delta,
                                     beatsPerMeasure = sig?.beats,
                                     beatUnit = sig?.unit
@@ -921,34 +943,56 @@ private fun TempoRulesPanel(
             }
 
             if (rules.isNotEmpty()) {
+                val totalMeasures = rules.sumOf { it.durationMeasures.coerceAtLeast(1) }
                 val totalDelta = rules.sumOf { it.bpmDelta ?: 0 }
                 val deltaText = if (totalDelta >= 0) "+$totalDelta" else "$totalDelta"
+                val progressHint = if (isPlaying && activeRuleIndex in rules.indices) {
+                    val cur = rules[activeRuleIndex].durationMeasures.coerceAtLeast(1)
+                    if (isSimplified) " · 当前第 #${activeRuleIndex + 1} 段（$measureInRule/$cur 小节）"
+                    else " · 目前第 #${activeRuleIndex + 1} 段（$measureInRule/$cur 小節）"
+                } else ""
+
                 Text(
-                    if (isSimplified) "已建立 ${rules.size} 条规则（累计 BPM 变化：$deltaText）"
-                    else "已建立 ${rules.size} 條規則（累計 BPM 變化：$deltaText）",
+                    if (isSimplified) "共 ${rules.size} 段接力，合计 $totalMeasures 小节（累计 BPM：$deltaText）$progressHint"
+                    else "共 ${rules.size} 段接力，合計 $totalMeasures 小節（累計 BPM：$deltaText）$progressHint",
                     color = GoldMuted,
                     fontSize = 11.sp
                 )
             }
 
             rules.forEachIndexed { idx, rule ->
+                val isCurrent = isPlaying && activeRuleIndex == idx
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (isCurrent) CrimsonMain.copy(alpha = 0.25f) else Color.Transparent)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val desc = buildString {
+                        if (isCurrent) append("▶ ")
                         append("#${idx + 1} ")
-                        append(if (isSimplified) "第 ${rule.afterMeasure} 小节后 → " else "第 ${rule.afterMeasure} 小節後 → ")
+                        if (idx == 0) {
+                            append(if (isSimplified) "先跑 ${rule.durationMeasures} 小节 → " else "先跑 ${rule.durationMeasures} 小節 → ")
+                        } else {
+                            append(if (isSimplified) "接续跑 ${rule.durationMeasures} 小节 → " else "接續跑 ${rule.durationMeasures} 小節 → ")
+                        }
                         rule.bpmDelta?.let { d ->
                             val sign = if (d >= 0) "+" else ""
                             append("BPM $sign$d ")
                         }
                         if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
-                            append("拍號 ${rule.beatsPerMeasure}/${rule.beatUnit}")
+                            append(if (isSimplified) "拍号 ${rule.beatsPerMeasure}/${rule.beatUnit}" else "拍號 ${rule.beatsPerMeasure}/${rule.beatUnit}")
                         }
                     }
-                    Text(desc, color = TextPrimary, fontSize = 12.sp)
+                    Text(
+                        desc,
+                        color = if (isCurrent) CrimsonGlow else TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                    )
                     TextButton(onClick = { onRemoveRule(rule.id) }) {
                         Text(if (isSimplified) "删除" else "刪除", color = CrimsonGlow, fontSize = 12.sp)
                     }
