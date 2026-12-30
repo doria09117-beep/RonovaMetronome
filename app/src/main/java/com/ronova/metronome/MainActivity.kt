@@ -34,7 +34,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -421,14 +420,15 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
 
     Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
         if (inDeathDomain && domainBgId != 0) {
+            val darkMatrix = remember {
+                ColorMatrix().apply { setToScale(0.35f, 0.35f, 0.35f, 1f) }
+            }
             Image(
                 painter = painterResource(id = domainBgId),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    val matrix = ColorMatrix().apply { setToScale(0.35f, 0.35f, 0.35f, 1f) }
-                    colorFilter = ColorFilter.colorMatrix(matrix)
-                }
+                colorFilter = ColorFilter.colorMatrix(darkMatrix),
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             Image(
@@ -466,7 +466,6 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 )
             }
 
-            // 頂部標題 + 繁簡切換 + 頭像
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -523,7 +522,6 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 }
             }
 
-            // 死之領域 & 死之權能按鈕列
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!inDeathDomain) {
                     Button(
@@ -544,7 +542,6 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 }
             }
 
-            // BPM 圓環
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
