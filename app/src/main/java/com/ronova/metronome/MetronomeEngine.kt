@@ -107,7 +107,23 @@ class MetronomeEngine {
 
         isRunning = true
 
-        val warmupSilence = ShortArray(sampleRate * 8 / 1000)
+        // 避免上次 stop() 後殘留狀態影響第一拍
+        track.pause()
+        track.flush()
+
+        val initialRules = if (enableTempoRules) tempoRules else emptyList()
+        var ruleIndex = 0
+        var measuresInCurrentRule = 0
+        var rulesCompleted = initialRules.isEmpty()
+
+        if (enableTempoRules && initialRules.isNotEmpty()) {
+            applyRule(initialRules[0])
+            measuresInCurrentRule = 1
+        }
+
+        // 先啟動 AudioTrack 再寫入暖機靜音與第一拍 Click，減少低延遲串流吞掉首拍的機率
+        track.play()
+        val warmupSilence = ShortArray(sampleRate * 18 / 1000)
         track.write(warmupSilence, 0, warmupSilence.size, AudioTrack.WRITE_BLOCKING)
 
         val firstFreq = beatFrequencies.getOrElse(0) { 1200f }
@@ -116,20 +132,8 @@ class MetronomeEngine {
         if (firstPcm.isNotEmpty()) {
             track.write(firstPcm, 0, firstPcm.size, AudioTrack.WRITE_BLOCKING)
         }
-        track.play()
 
         workerThread = Thread {
-            val initialRules = if (enableTempoRules) tempoRules else emptyList()
-            var ruleIndex = 0
-            var measuresInCurrentRule = 0
-            var rulesCompleted = initialRules.isEmpty()
-
-            // 接力模式：第 1 小節開始就先套用第 0 條規則（A），再依序接棒給 B、C...
-            if (enableTempoRules && initialRules.isNotEmpty()) {
-                applyRule(initialRules[0])
-                measuresInCurrentRule = 1
-            }
-
             val safeBeats = beatsPerMeasure.coerceIn(1, 16)
             val safeSub = subdivision.coerceIn(1, 16)
             var currentMeasure = 1
@@ -217,14 +221,12 @@ class MetronomeEngine {
                             if (measuresInCurrentRule < targetDuration) {
                                 measuresInCurrentRule++
                             } else {
-                                // 目前這條規則已完成指定小節數 → 交棒給下一條
                                 if (activeIndex + 1 < snapshotRules.size) {
                                     ruleIndex = activeIndex + 1
                                     measuresInCurrentRule = 1
                                     applyRule(snapshotRules[ruleIndex])
                                     onMeasureChange?.invoke(currentMeasure, bpm, beatsPerMeasure, beatUnit)
                                 } else {
-                                    // 整串接力全部完成（A → B → ...）：依選項 A 停留在最後一條設定繼續播
                                     rulesCompleted = true
                                 }
                             }
