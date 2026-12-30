@@ -260,6 +260,8 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     var flashAlpha by remember { mutableFloatStateOf(0f) }
     var isEnteringDomain by remember { mutableStateOf(false) }
     var isTriggeringAuthority by remember { mutableStateOf(false) }
+    var isLiberatingFoolEye by remember { mutableStateOf(false) }
+    var flashWhiteTrigger by remember { mutableIntStateOf(0) }
     var tempoRules by remember { mutableStateOf<List<TempoChangeRule>>(emptyList()) }
     var activeRuleIndex by remember { mutableIntStateOf(-1) }
     var measureInRule by remember { mutableIntStateOf(0) }
@@ -318,6 +320,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
         activeRuleIndex = -1
         measureInRule = 0
         totalRulesCount = 0
+        isLiberatingFoolEye = false
         for (i in 0 until 16) {
             beatFreqs[i] = if (i == 0) 1250f else 880f
             beatMutes[i] = false
@@ -401,6 +404,17 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
             delay(160L)
             flashAlpha = 0f
             isTriggeringAuthority = false
+        }
+    }
+
+    LaunchedEffect(flashWhiteTrigger) {
+        if (flashWhiteTrigger > 0) {
+            flashColor = Color.White
+            flashAlpha = 0.96f
+            inDeathDomain = false
+            engine.enableTempoRules = false
+            delay(180L)
+            flashAlpha = 0f
         }
     }
 
@@ -812,18 +826,28 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
 
             if (inDeathDomain) {
                 Button(
+                    enabled = !isLiberatingFoolEye,
                     onClick = {
+                        if (isLiberatingFoolEye) return@Button
+                        isLiberatingFoolEye = true
                         runCatching {
                             activeVoicePlayer?.stop()
                             activeVoicePlayer?.release()
                         }
-                        activeVoicePlayer = playRawByName(context, "vo_clown_1")
-                        inDeathDomain = false
+                        voiceStatus = tr("愚人之眼解放中……", "愚人之眼解放中……")
+                        activeVoicePlayer = playRawByName(context, "vo_clown_1") {
+                            voiceStatus = tr("點擊頭像聽若娜瓦語音", "点击头像听若娜瓦语音")
+                            isLiberatingFoolEye = false
+                            flashWhiteTrigger++
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 12.dp)
                 ) {
-                    Text(tr("愚人之眼解放！", "愚人之眼解放！"), fontWeight = FontWeight.Bold)
+                    Text(
+                        if (isLiberatingFoolEye) tr("解放語音播放中…", "解放语音播放中…") else tr("愚人之眼解放！", "愚人之眼解放！"),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
