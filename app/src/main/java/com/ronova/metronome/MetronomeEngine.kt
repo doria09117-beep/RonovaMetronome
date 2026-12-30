@@ -9,7 +9,7 @@ import kotlin.math.sin
 
 data class TempoChangeRule(
     val id: String,
-    val afterMeasure: Int,          // 例如 4 表示第 4 小節結束後、進入第 5 小節時生效
+    val durationMeasures: Int,        // 接力段長度：此規則持續跑幾個小節後才交棒給下一條（>= 1）
     val bpmDelta: Int? = null,        // 可疊加 BPM 變化量（例如 +20、-15），null 表示不改 BPM
     val beatsPerMeasure: Int? = null, // 拍號分子（例如 6/8 的 6），null 表示不改拍號
     val beatUnit: Int? = null         // 拍號分母（例如 6/8 的 8），null 表示不改拍號
@@ -30,12 +30,13 @@ class MetronomeEngine {
     @Volatile var beatFrequencies: FloatArray = FloatArray(16) { if (it == 0) 1200f else 880f }
     @Volatile var beatMuted: BooleanArray = BooleanArray(16) { false }
 
-    // v1.1：死之領域動態變速 / 變拍號規則（僅在 enableTempoRules = true 時套用）
+    // v1.2：死之領域接力式動態變速 / 變拍號規則（先完成 A 再接續 B；跑完停留在最後一段）
     @Volatile var enableTempoRules: Boolean = false
     @Volatile var tempoRules: List<TempoChangeRule> = emptyList()
 
     var onTick: ((beatIndex: Int, subIndex: Int) -> Unit)? = null
     var onMeasureChange: ((measureNumber: Int, bpm: Int, beatsPerMeasure: Int, beatUnit: Int) -> Unit)? = null
+    var onRuleProgress: ((activeRuleIndex: Int, measureInRule: Int, totalRules: Int) -> Unit)? = null
 
     private fun ensureTrack() {
         if (audioTrack != null) return
@@ -86,6 +87,19 @@ class MetronomeEngine {
         return buffer
     }
 
+    private fun applyRule(rule: TempoChangeRule) {
+        rule.bpmDelta?.let { delta ->
+            bpm = (bpm + delta).coerceIn(30, 300)
+        }
+        if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
+            beatsPerMeasure = rule.beatsPerMeasure.coerceIn(1, 16)
+            beatUnit = rule.beatUnit
+        } else {
+            rule.beatsPerMeasure?.let { beatsPerMeasure = it.coerceIn(1, 16) }
+            rule.beatUnit?.let { beatUnit = it }
+        }
+    }
+
     fun start() {
         if (isRunning) return
         ensureTrack()
@@ -105,6 +119,17 @@ class MetronomeEngine {
         track.play()
 
         workerThread = Thread {
+            val initialRules = if (enableTempoRules) tempoRules else emptyList()
+            var ruleIndex = 0
+            var measuresInCurrentRule = 0
+            var rulesCompleted = initialRules.isEmpty()
+
+            // 接力模式：第 1 小節開始就先套用第 0 條規則（A），再依序接棒給 B、C...
+            if (enableTempoRules && initialRules.isNotEmpty()) {
+                applyRule(initialRules[0])
+                measuresInCurrentRule = 1
+            }
+
             val safeBeats = beatsPerMeasure.coerceIn(1, 16)
             val safeSub = subdivision.coerceIn(1, 16)
             var currentMeasure = 1
@@ -112,11 +137,13 @@ class MetronomeEngine {
             var currentSub = 0
             var nextTickNs = System.nanoTime()
 
-            // 記錄「已經觸發過」的規則 ID，避免同一輪重複疊加；停止重啟後會重新開始
-            val appliedRuleIds = mutableSetOf<String>()
-
             onTick?.invoke(0, 0)
             onMeasureChange?.invoke(currentMeasure, bpm, safeBeats, beatUnit)
+            onRuleProgress?.invoke(
+                if (initialRules.isEmpty()) -1 else ruleIndex,
+                measuresInCurrentRule,
+                initialRules.size
+            )
 
             val firstStepNs = (60_000_000_000.0 / (bpm.coerceIn(30, 300) * safeSub)).toLong()
             nextTickNs += firstStepNs
@@ -178,41 +205,30 @@ class MetronomeEngine {
                     currentSub = 0
                     currentBeat++
                     if (currentBeat >= loopBeats) {
-                        val completedMeasure = currentMeasure
                         currentBeat = 0
                         currentMeasure++
 
-                        if (enableTempoRules) {
-                            // 依 afterMeasure 排序，並支援同一小節放多條可疊加規則
-                            val matched = tempoRules
-                                .filter { it.afterMeasure == completedMeasure && it.id !in appliedRuleIds }
-                            if (matched.isNotEmpty()) {
-                                var changed = false
-                                matched.forEach { rule ->
-                                    appliedRuleIds.add(rule.id)
-                                    rule.bpmDelta?.let { delta ->
-                                        bpm = (bpm + delta).coerceIn(30, 300)
-                                        changed = true
-                                    }
-                                    if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
-                                        beatsPerMeasure = rule.beatsPerMeasure.coerceIn(1, 16)
-                                        beatUnit = rule.beatUnit
-                                        changed = true
-                                    } else {
-                                        rule.beatsPerMeasure?.let {
-                                            beatsPerMeasure = it.coerceIn(1, 16)
-                                            changed = true
-                                        }
-                                        rule.beatUnit?.let {
-                                            beatUnit = it
-                                            changed = true
-                                        }
-                                    }
-                                }
-                                if (changed) {
+                        val snapshotRules = if (enableTempoRules) tempoRules else emptyList()
+                        if (enableTempoRules && snapshotRules.isNotEmpty() && !rulesCompleted) {
+                            val activeIndex = ruleIndex.coerceIn(0, snapshotRules.lastIndex)
+                            val activeRule = snapshotRules[activeIndex]
+                            val targetDuration = activeRule.durationMeasures.coerceAtLeast(1)
+
+                            if (measuresInCurrentRule < targetDuration) {
+                                measuresInCurrentRule++
+                            } else {
+                                // 目前這條規則已完成指定小節數 → 交棒給下一條
+                                if (activeIndex + 1 < snapshotRules.size) {
+                                    ruleIndex = activeIndex + 1
+                                    measuresInCurrentRule = 1
+                                    applyRule(snapshotRules[ruleIndex])
                                     onMeasureChange?.invoke(currentMeasure, bpm, beatsPerMeasure, beatUnit)
+                                } else {
+                                    // 整串接力全部完成（A → B → ...）：依選項 A 停留在最後一條設定繼續播
+                                    rulesCompleted = true
                                 }
                             }
+                            onRuleProgress?.invoke(ruleIndex, measuresInCurrentRule, snapshotRules.size)
                         }
                     }
                 }
