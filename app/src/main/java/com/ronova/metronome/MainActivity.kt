@@ -420,11 +420,140 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
 
     Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
         if (inDeathDomain && domainBgId != 0) {
-            val darkMatrix = remember {
+            val domainMatrix = remember {
                 ColorMatrix().apply { setToScale(0.35f, 0.35f, 0.35f, 1f) }
             }
             Image(
                 painter = painterResource(id = domainBgId),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                colorFilter = ColorFilter.colorMatrix(dark
+                colorFilter = ColorFilter.colorMatrix(domainMatrix),
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Image(
+                painter = painterResource(id = R.drawable.ronava_bg),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().alpha(0.30f)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xCC0B0A0F), Color(0x99140B10), Color(0xE6070609))
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (inDeathDomain) {
+                TempoRulesPanel(
+                    isSimplified = isSimplified,
+                    rules = tempoRules,
+                    onAddRule = { tempoRules = tempoRules + it },
+                    onRemoveRule = { id -> tempoRules = tempoRules.filterNot { it.id == id } },
+                    onClearRules = { tempoRules = emptyList() }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        if (inDeathDomain) tr("RONOVA · 死之領域", "RONOVA · 死之领域") else tr("RONOVA · 死之執政", "RONOVA · 死之执政"),
+                        color = if (inDeathDomain) CrimsonGlow else GoldMuted,
+                        fontSize = 12.sp,
+                        letterSpacing = 3.sp
+                    )
+                    Text(
+                        tr("節拍器 (${selectedTimeSig.label})", "节拍器 (${selectedTimeSig.label})"),
+                        color = TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(voiceStatus, color = TextSub, fontSize = 11.sp)
+                }
+
+                OutlinedButton(
+                    onClick = { isSimplified = !isSimplified },
+                    border = BorderStroke(1.dp, GoldMuted.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    Text(if (isSimplified) "简/繁" else "繁/简", color = GoldMuted, fontSize = 11.sp)
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .scale(avatarScale)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(
+                            width = if (avatarPulseKey > 0) 2.5.dp else 1.5.dp,
+                            color = if (avatarPulseKey > 0) CrimsonGlow else GoldMuted,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable {
+                            avatarPressed = true
+                            playRonovaVoiceNoRepeat3()
+                            avatarPressed = false
+                        }
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ronova_avatar),
+                        contentDescription = tr("若娜瓦頭像", "若娜瓦头像"),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!inDeathDomain) {
+                    Button(
+                        onClick = { if (!isEnteringDomain) isEnteringDomain = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonMain, contentColor = TextPrimary),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(tr("死之領域", "死之领域"), fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = { resetAllSettings() },
+                    border = BorderStroke(1.dp, CrimsonGlow.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceDark.copy(alpha = 0.85f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(tr("死之權能（重置）", "死之权能（重置）"), color = CrimsonGlow, fontSize = 12.sp)
+                }
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(180.dp)
+                    .scale(ringScale)
+                    .clip(CircleShape)
+                    .border(
+                        width = if (activeBeat == 0 && isPlaying) 3.dp else 1.5.dp,
+                        brush = Brush.radialGradient(listOf(CrimsonGlow, GoldMuted.copy(alpha = 0.6f))),
+                        shape = CircleShape
+                    )
+                    .background(
+                        Brush.radialGradient(
+                            list
