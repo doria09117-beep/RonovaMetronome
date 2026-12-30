@@ -7,6 +7,14 @@ import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 
+data class TempoChangeRule(
+    val id: String,
+    val afterMeasure: Int,      // 例如 4 表示第 4 小節結束後、進入第 5 小節時生效
+    val bpm: Int?,              // null 表示不改 BPM
+    val beatsPerMeasure: Int?,  // null 表示不改拍號分子
+    val beatUnit: Int? = null     // 可選：拍號分母
+)
+
 class MetronomeEngine {
     private val sampleRate = 44100
     private var audioTrack: AudioTrack? = null
@@ -22,7 +30,12 @@ class MetronomeEngine {
     @Volatile var beatFrequencies: FloatArray = FloatArray(16) { if (it == 0) 1200f else 880f }
     @Volatile var beatMuted: BooleanArray = BooleanArray(16) { false }
 
+    // v1.1：死之領域動態變速 / 變拍號規則（僅在 enableTempoRules = true 時套用）
+    @Volatile var enableTempoRules: Boolean = false
+    @Volatile var tempoRules: List<TempoChangeRule> = emptyList()
+
     var onTick: ((beatIndex: Int, subIndex: Int) -> Unit)? = null
+    var onMeasureChange: ((measureNumber: Int, bpm: Int, beatsPerMeasure: Int, beatUnit: Int) -> Unit)? = null
 
     private fun ensureTrack() {
         if (audioTrack != null) return
@@ -80,7 +93,6 @@ class MetronomeEngine {
 
         isRunning = true
 
-        // 暖機靜音 + 預寫第一拍，再啟動播放，避免首拍被硬體吃掉
         val warmupSilence = ShortArray(sampleRate * 8 / 1000)
         track.write(warmupSilence, 0, warmupSilence.size, AudioTrack.WRITE_BLOCKING)
 
@@ -95,18 +107,25 @@ class MetronomeEngine {
         workerThread = Thread {
             val safeBeats = beatsPerMeasure.coerceIn(1, 16)
             val safeSub = subdivision.coerceIn(1, 16)
+            var currentMeasure = 1
             var currentBeat = 0
             var currentSub = 0
             var nextTickNs = System.nanoTime()
 
             onTick?.invoke(0, 0)
+            onMeasureChange?.invoke(currentMeasure, bpm, safeBeats, beatUnit)
+
             val firstStepNs = (60_000_000_000.0 / (bpm.coerceIn(30, 300) * safeSub)).toLong()
             nextTickNs += firstStepNs
 
             currentSub++
             if (currentSub >= safeSub) {
                 currentSub = 0
-                currentBeat = (currentBeat + 1) % safeBeats
+                currentBeat++
+                if (currentBeat >= safeBeats) {
+                    currentBeat = 0
+                    currentMeasure++
+                }
             }
 
             while (isRunning) {
@@ -154,7 +173,24 @@ class MetronomeEngine {
                 currentSub++
                 if (currentSub >= loopSub) {
                     currentSub = 0
-                    currentBeat = (currentBeat + 1) % loopBeats
+                    currentBeat++
+                    if (currentBeat >= loopBeats) {
+                        val completedMeasure = currentMeasure
+                        currentBeat = 0
+                        currentMeasure++
+
+                        if (enableTempoRules) {
+                            val matched = tempoRules.filter { it.afterMeasure == completedMeasure }
+                            if (matched.isNotEmpty()) {
+                                matched.forEach { rule ->
+                                    rule.bpm?.let { bpm = it.coerceIn(30, 300) }
+                                    rule.beatsPerMeasure?.let { beatsPerMeasure = it.coerceIn(1, 16) }
+                                    rule.beatUnit?.let { beatUnit = it }
+                                }
+                                onMeasureChange?.invoke(currentMeasure, bpm, beatsPerMeasure, beatUnit)
+                            }
+                        }
+                    }
                 }
             }
         }.apply {
