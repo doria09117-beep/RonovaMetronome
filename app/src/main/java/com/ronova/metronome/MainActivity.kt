@@ -268,6 +268,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     var totalRulesCount by remember { mutableIntStateOf(0) }
 
     var isPlaying by remember { mutableStateOf(false) }
+    var isStartingDelayed by remember { mutableStateOf(false) }
     var bpm by remember { mutableIntStateOf(120) }
     var selectedTimeSig by remember { mutableStateOf(TIME_SIGNATURES[2]) }
     var selectedNoteIndex by remember { mutableIntStateOf(1) }
@@ -308,6 +309,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     }
 
     fun resetAllSettings() {
+        isStartingDelayed = false
         engine.stop()
         isPlaying = false
         activeBeat = -1
@@ -332,6 +334,19 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
 
     LaunchedEffect(bpm, selectedTimeSig, selectedNoteIndex, subPitchHz, subMuted, inDeathDomain, tempoRules) {
         syncEngine()
+    }
+
+    LaunchedEffect(isStartingDelayed) {
+        if (isStartingDelayed) {
+            val beatMs = (60_000.0 / bpm.coerceIn(30, 300)).toLong().coerceAtLeast(150L)
+            delay(beatMs)
+            if (isStartingDelayed) {
+                syncEngine()
+                engine.start()
+                isPlaying = true
+                isStartingDelayed = false
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -807,20 +822,32 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 }
                 Button(
                     onClick = {
-                        if (isPlaying) {
+                        if (isPlaying || isStartingDelayed) {
+                            isStartingDelayed = false
                             engine.stop()
                             isPlaying = false
                             activeBeat = -1
                         } else {
                             syncEngine()
-                            engine.start()
-                            isPlaying = true
+                            isStartingDelayed = true
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isPlaying) Color(0xFF4B1218) else CrimsonMain),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isPlaying || isStartingDelayed) Color(0xFF4B1218) else CrimsonMain
+                    ),
                     modifier = Modifier.weight(1.4f).height(54.dp)
                 ) {
-                    Text(if (isPlaying) "STOP" else "PLAY", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text(
+                        when {
+                            isStartingDelayed -> "READY..."
+                            isPlaying -> "STOP"
+                            else -> "PLAY"
+                        },
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp
+                    )
                 }
             }
 
