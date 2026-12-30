@@ -594,7 +594,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceDark.copy(alpha = 0.85f)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(tr("死之權能", "死之权能"), color = CrimsonGlow, fontWeight = FontWeight.Bold)
+                    Text(tr("死之詛咒", "死之诅咒"), color = CrimsonGlow, fontWeight = FontWeight.Bold)
                 }
             }
 
