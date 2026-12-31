@@ -5,6 +5,7 @@ import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.Surface
 import android.view.TextureView
@@ -99,12 +100,50 @@ private fun playRawByName(
         onComplete?.invoke()
         return null
     }
-    return MediaPlayer.create(context, resId)?.apply {
-        setOnCompletionListener {
+
+    val mp = MediaPlayer()
+    return try {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
+                }
+            }
+            .build()
+
+        mp.setAudioAttributes(attrs)
+
+        val afd = runCatching { context.resources.openRawResourceFd(resId) }.getOrNull()
+        if (afd != null) {
+            mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            runCatching { afd.close() }
+        } else {
+            mp.setDataSource(
+                context,
+                Uri.parse("android.resource://${context.packageName}/$resId")
+            )
+        }
+
+        mp.setOnCompletionListener {
             runCatching { it.release() }
             onComplete?.invoke()
         }
-        start()
+
+        mp.setOnErrorListener { _, _, _ ->
+            runCatching { it.release() }
+            onComplete?.invoke()
+            true
+        }
+
+        mp.prepare()
+        mp.start()
+        mp
+    } catch (_: Throwable) {
+        runCatching { mp.release() }
+        onComplete?.invoke()
+        null
     }
 }
 
@@ -251,7 +290,6 @@ private fun RonovaSplashVideoOverlay(
         surfaceRef = null
     }
 
-    // 單一自遞迴函式：不再與其他局部函式互相呼叫，避免 Kotlin 前向引用錯誤
     fun startMediaPlayer(
         ctx: Context,
         tv: TextureView,
@@ -264,7 +302,6 @@ private fun RonovaSplashVideoOverlay(
         val validSize = tv.isAvailable && tv.width > 0 && tv.height > 0 && st != null
 
         if (!validSize) {
-            // 尺寸還沒就緒：不消耗錯誤次數，最多等待約 720ms
             if (attempt < 12) {
                 tv.postDelayed({
                     if (!fadeOutStarted && mediaPlayerRef == null) {
@@ -294,6 +331,11 @@ private fun RonovaSplashVideoOverlay(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
+                        }
+                    }
                     .build()
             )
 
@@ -329,7 +371,6 @@ private fun RonovaSplashVideoOverlay(
 
             mp.setOnErrorListener { _, _, _ ->
                 if (attempt < 2 && !fadeOutStarted) {
-                    // 延遲後清理並重試，避免在回呼內同步 release 造成競態
                     tv.postDelayed({
                         cleanupPlayer()
                         if (!fadeOutStarted) {
@@ -385,7 +426,6 @@ private fun RonovaSplashVideoOverlay(
         }
     }
 
-    // 看門狗：首次冷啟動若 3.5 秒內完全沒啟動，避免永久黑屏
     LaunchedEffect(Unit) {
         delay(3500L)
         if (!hasStartedPlayback && !fadeOutStarted) {
@@ -713,7 +753,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
         findDrawableResId(context, "ronava_bg2", "ronova_bg2", "ronova_bg")
     }
     val normalBgId = remember(context) {
-        findDrawableResId(context, "ronova_bg", "ronava_bg2")
+        findDrawableResId(context, "ronova_bg", "ronova_bg2")
     }
     val avatarResId = remember(context) {
         findDrawableResId(context, "ronova_avatar", "ronova_bg")
