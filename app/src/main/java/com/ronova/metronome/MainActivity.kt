@@ -1,10 +1,12 @@
 package com.ronova.metronome
 
 import android.content.Context
+import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
-import android.widget.VideoView
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -220,8 +222,11 @@ private fun RonovaSplashVideoOverlay(
     onFadeOutStart: () -> Unit = {},
     onFinished: () -> Unit
 ) {
+    val context = LocalContext.current
     var fadeOutStarted by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var surfaceRef by remember { mutableStateOf<Surface?>(null) }
+
     // 透明淡出：900ms + FastOutSlowIn 拖尾 easing（先快後慢，收尾更自然）
     val overlayAlpha by animateFloatAsState(
         targetValue = if (fadeOutStarted) 0f else 1f,
@@ -245,6 +250,10 @@ private fun RonovaSplashVideoOverlay(
                 delay(50L)
             }
             runCatching { mediaPlayerRef?.stop() }
+            runCatching { mediaPlayerRef?.release() }
+            mediaPlayerRef = null
+            runCatching { surfaceRef?.release() }
+            surfaceRef = null
             onFinished()
         }
     }
@@ -270,31 +279,82 @@ private fun RonovaSplashVideoOverlay(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { mediaPlayerRef?.release() }
+            mediaPlayerRef = null
+            runCatching { surfaceRef?.release() }
+            surfaceRef = null
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .alpha(overlayAlpha)
             .background(Color.Black)
     ) {
+        // 使用 TextureView 而非 VideoView：TextureView 的畫面渲染在 View 層，
+        // 可以受 Modifier.alpha 影響，透明淡出才會真正生效。
+        // （VideoView 內部是 SurfaceView，畫面在獨立圖層，alpha 對它無效）
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    val uri = Uri.parse("android.resource://${ctx.packageName}/${R.raw.splash_ronova}")
-                    setVideoURI(uri)
-                    setOnPreparedListener { mp ->
-                        mediaPlayerRef = mp
-                        mp.setVolume(1f, 1f)
-                        start()
-                    }
-                    setOnCompletionListener {
-                        // 最後保險：若 polling 完全抓不到進度（例如 duration 一直回傳 0），
-                        // 影片結束時才觸發淡出（此時至少還有淡出，不會直接硬切黑畫面）
-                        if (!fadeOutStarted) fadeOutStarted = true
-                    }
-                    setOnErrorListener { _, _, _ ->
-                        if (!fadeOutStarted) fadeOutStarted = true
-                        true
+                TextureView(ctx).apply {
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(
+                            surfaceTexture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            val resId = R.raw.splash_ronova
+                            val mp = MediaPlayer()
+                            mediaPlayerRef = mp
+                            runCatching {
+                                val surface = Surface(surfaceTexture)
+                                surfaceRef = surface
+                                mp.setDataSource(
+                                    ctx,
+                                    Uri.parse("android.resource://${ctx.packageName}/$resId")
+                                )
+                                mp.setSurface(surface)
+                                mp.isLooping = false
+                                mp.setVolume(1f, 1f)
+                                mp.setOnPreparedListener { prepared ->
+                                    prepared.start()
+                                }
+                                mp.setOnCompletionListener {
+                                    // 最後保險：若 polling 完全抓不到進度（例如 duration 一直回傳 0），
+                                    // 影片結束時才觸發淡出（此時至少還有淡出，不會直接硬切黑畫面）
+                                    if (!fadeOutStarted) fadeOutStarted = true
+                                }
+                                mp.setOnErrorListener { _, _, _ ->
+                                    if (!fadeOutStarted) fadeOutStarted = true
+                                    true
+                                }
+                                mp.prepareAsync()
+                            }.onFailure {
+                                if (!fadeOutStarted) fadeOutStarted = true
+                            }
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            surface: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {}
+
+                        override fun onSurfaceTextureDestroyed(
+                            surface: SurfaceTexture
+                        ): Boolean {
+                            runCatching { mediaPlayerRef?.release() }
+                            mediaPlayerRef = null
+                            runCatching { surfaceRef?.release() }
+                            surfaceRef = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
                     }
                 }
             }
