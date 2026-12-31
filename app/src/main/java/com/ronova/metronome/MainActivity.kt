@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -226,6 +227,9 @@ private fun RonovaSplashVideoOverlay(
     var fadeOutStarted by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var surfaceRef by remember { mutableStateOf<Surface?>(null) }
+    // 影片寬高：用於計算保持比例的目標顯示尺寸
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
 
     // 透明淡出：900ms + FastOutSlowIn 拖尾 easing（先快後慢，收尾更自然）
     val overlayAlpha by animateFloatAsState(
@@ -288,18 +292,45 @@ private fun RonovaSplashVideoOverlay(
         }
     }
 
-    Box(
+    // 用 BoxWithConstraints 拿到實際容器尺寸，再依影片寬高比算出「保持比例、cover 填滿」的目標尺寸，
+    // 避免 TextureView 把影片硬拉成容器比例而變形。
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .alpha(overlayAlpha)
             .background(Color.Black)
+            .clipToBounds()
     ) {
-        // 使用 TextureView 而非 VideoView：TextureView 的畫面渲染在 View 層，
-        // 可以受 Modifier.alpha 影響，透明淡出才會真正生效。
-        // （VideoView 內部是 SurfaceView，畫面在獨立圖層，alpha 對它無效）
+        val density = LocalDensity.current
+        val containerW = constraints.maxWidth
+        val containerH = constraints.maxHeight
+
+        val (targetW, targetH) = if (videoWidth > 0 && videoHeight > 0) {
+            val videoAspect = videoWidth.toFloat() / videoHeight
+            val containerAspect = containerW.toFloat() / containerH
+            if (containerAspect > videoAspect) {
+                // 容器比影片更寬 → 按容器寬度填滿，高度超出被裁剪（cover）
+                containerW to (containerW / videoAspect).toInt()
+            } else {
+                // 容器比影片更窄 → 按容器高度填滿，寬度超出被裁剪（cover）
+                (containerH * videoAspect).toInt() to containerH
+            }
+        } else {
+            // 影片尺寸還沒拿到時，先用容器尺寸（fillMaxSize），拿到後自動切換
+            containerW to containerH
+        }
+
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(
+                    with(density) { targetW.toDp() },
+                    with(density) { targetH.toDp() }
+                ),
             factory = { ctx ->
+                // 使用 TextureView 而非 VideoView：TextureView 的畫面渲染在 View 層，
+                // 可以受 Modifier.alpha 影響，透明淡出才會真正生效。
+                // （VideoView 內部是 SurfaceView，畫面在獨立圖層，alpha 對它無效）
                 TextureView(ctx).apply {
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(
@@ -321,6 +352,9 @@ private fun RonovaSplashVideoOverlay(
                                 mp.isLooping = false
                                 mp.setVolume(1f, 1f)
                                 mp.setOnPreparedListener { prepared ->
+                                    // 取得影片實際寬高，觸發重組更新尺寸以保持比例
+                                    videoWidth = prepared.videoWidth
+                                    videoHeight = prepared.videoHeight
                                     prepared.start()
                                 }
                                 mp.setOnCompletionListener {
