@@ -223,9 +223,13 @@ private fun RonovaSplashVideoOverlay(
     var fadeOutStarted by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var durationMs by remember { mutableIntStateOf(14_000) }
+    // 透明淡出：900ms + FastOutSlowIn 拖尾 easing（先快後慢，收尾更自然）
     val overlayAlpha by animateFloatAsState(
         targetValue = if (fadeOutStarted) 0f else 1f,
-        animationSpec = tween(durationMillis = 500),
+        animationSpec = tween(
+            durationMillis = 900,
+            easing = FastOutSlowInEasing
+        ),
         label = "splashFadeOut"
     )
 
@@ -234,7 +238,8 @@ private fun RonovaSplashVideoOverlay(
             // 通知上層：開始淡出，主頁可以一起淡入
             onFadeOutStart()
 
-            val steps = 10
+            // 音訊淡出：18 步 × 50ms = 900ms，跟畫面淡出同步退場
+            val steps = 17
             for (i in steps downTo 0) {
                 val vol = i / steps.toFloat()
                 runCatching { mediaPlayerRef?.setVolume(vol, vol) }
@@ -246,7 +251,8 @@ private fun RonovaSplashVideoOverlay(
     }
 
     LaunchedEffect(durationMs) {
-        val fadeDelay = (durationMs - 550L).coerceAtLeast(500L)
+        // 影片結束前 950ms 開始淡出（900ms 淡出 + 50ms 緩衝）
+        val fadeDelay = (durationMs - 950L).coerceAtLeast(500L)
         delay(fadeDelay)
         if (!fadeOutStarted) {
             fadeOutStarted = true
