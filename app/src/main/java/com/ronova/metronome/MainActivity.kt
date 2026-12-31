@@ -2,6 +2,7 @@ package com.ronova.metronome
 
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -228,9 +229,14 @@ private fun RonovaSplashVideoOverlay(
     var fadeOutStarted by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var surfaceRef by remember { mutableStateOf<Surface?>(null) }
+    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
     // 影片寬高：用於計算保持比例的目標顯示尺寸
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
+    // 準備完成後待啟動的播放器（等畫面重排完成再 start）
+    var pendingStartPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var hasStartedPlayback by remember { mutableStateOf(false) }
+    var retryCount by remember { mutableIntStateOf(0) }
 
     // 透明淡出：900ms + FastOutSlowIn 拖尾 easing（先快後慢，收尾更自然）
     val overlayAlpha by animateFloatAsState(
@@ -241,6 +247,98 @@ private fun RonovaSplashVideoOverlay(
         ),
         label = "splashFadeOut"
     )
+
+    // 建立並準備 MediaPlayer：使用 openRawResourceFd 比 android.resource:// URI 在首次冷啟動更穩
+    fun startMediaPlayer(ctx: Context, tv: TextureView, surfaceTexture: SurfaceTexture) {
+        if (fadeOutStarted) return
+        if (!tv.isAvailable) return
+        if (surfaceTexture !== tv.surfaceTexture) return
+
+        runCatching { mediaPlayerRef?.release() }
+        mediaPlayerRef = null
+        pendingStartPlayer = null
+        hasStartedPlayback = false
+        runCatching { surfaceRef?.release() }
+        surfaceRef = null
+
+        val mp = MediaPlayer()
+        mediaPlayerRef = mp
+        try {
+            val surface = Surface(surfaceTexture)
+            surfaceRef = surface
+
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+
+            val afd = ctx.resources.openRawResourceFd(R.raw.splash_ronova)
+            if (afd != null) {
+                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+            } else {
+                mp.setDataSource(
+                    ctx,
+                    Uri.parse("android.resource://${ctx.packageName}/${R.raw.splash_ronova}")
+                )
+            }
+
+            mp.setSurface(surface)
+            mp.isLooping = false
+            mp.setVolume(1f, 1f)
+
+            mp.setOnPreparedListener { prepared ->
+                val w = prepared.videoWidth
+                val h = prepared.videoHeight
+                if (w > 0 && h > 0) {
+                    videoWidth = w
+                    videoHeight = h
+                }
+                pendingStartPlayer = prepared
+            }
+
+            mp.setOnCompletionListener {
+                // 最後保險：若 polling 完全抓不到進度，影片結束時才觸發淡出
+                if (!fadeOutStarted) fadeOutStarted = true
+            }
+
+            mp.setOnErrorListener { _, _, _ ->
+                // 首次冷啟動偶發瞬態錯誤 → 自動重試最多 2 次
+                if (retryCount < 2 && !fadeOutStarted) {
+                    retryCount++
+                    runCatching { mediaPlayerRef?.release() }
+                    mediaPlayerRef = null
+                    pendingStartPlayer = null
+                    runCatching { surfaceRef?.release() }
+                    surfaceRef = null
+                    tv.postDelayed({
+                        startMediaPlayer(ctx, tv, surfaceTexture)
+                    }, 120L)
+                } else {
+                    if (!fadeOutStarted) fadeOutStarted = true
+                }
+                true
+            }
+
+            mp.prepareAsync()
+        } catch (t: Throwable) {
+            runCatching { mp.release() }
+            mediaPlayerRef = null
+            pendingStartPlayer = null
+            runCatching { surfaceRef?.release() }
+            surfaceRef = null
+            if (retryCount < 2 && !fadeOutStarted) {
+                retryCount++
+                tv.postDelayed({
+                    startMediaPlayer(ctx, tv, surfaceTexture)
+                }, 120L)
+            } else {
+                if (!fadeOutStarted) fadeOutStarted = true
+            }
+        }
+    }
 
     LaunchedEffect(fadeOutStarted) {
         if (fadeOutStarted) {
@@ -257,15 +355,29 @@ private fun RonovaSplashVideoOverlay(
             runCatching { mediaPlayerRef?.stop() }
             runCatching { mediaPlayerRef?.release() }
             mediaPlayerRef = null
+            pendingStartPlayer = null
             runCatching { surfaceRef?.release() }
             surfaceRef = null
             onFinished()
         }
     }
 
+    // 等影片寬高更新（代表 requiredSize 會重排）後，再延遲 80ms 啟動播放，
+    // 避免首次冷啟動時 MediaPlayer 太早 start()，撞到畫面還在重新布局而造成黑屏/錯誤
+    LaunchedEffect(videoWidth, videoHeight, pendingStartPlayer) {
+        val mp = pendingStartPlayer
+        if (mp != null && !hasStartedPlayback && !fadeOutStarted) {
+            delay(80L)
+            if (!hasStartedPlayback && !fadeOutStarted && mediaPlayerRef === mp) {
+                hasStartedPlayback = true
+                runCatching { mp.start() }
+                pendingStartPlayer = null
+            }
+        }
+    }
+
     // 用 polling 即時監聽播放進度，在影片結束前 900ms 就開始淡出。
-    // 這樣不依賴 MediaPlayer.duration 這個「有時會回傳 0」的不可靠值，
-    // 確保淡出真的發生在影片尾段，而不是播完才淡出。
+    // 這樣不依賴 MediaPlayer.duration 這個「有時會回傳 0」的不可靠值。
     LaunchedEffect(Unit) {
         while (true) {
             val mp = mediaPlayerRef
@@ -288,15 +400,14 @@ private fun RonovaSplashVideoOverlay(
         onDispose {
             runCatching { mediaPlayerRef?.release() }
             mediaPlayerRef = null
+            pendingStartPlayer = null
             runCatching { surfaceRef?.release() }
             surfaceRef = null
         }
     }
 
     // 用 BoxWithConstraints 拿到實際容器尺寸，再依影片寬高比算出「保持比例、cover 填滿」的目標尺寸。
-    // 關鍵：這裡改用 Modifier.requiredSize，而不是 Modifier.size。
-    // 因為 Modifier.size 會被父層 constraints 強制夾住，導致超出螢幕寬度的部分被壓縮回螢幕寬度（影片又被拉長）。
-    // requiredSize 則會無視父層上限，硬是給我們要的尺寸，超出部分由 clipToBounds 裁掉。
+    // 這裡用 Modifier.requiredSize，無視父層 constraints 上限，超出部分由 clipToBounds 裁掉。
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -323,80 +434,63 @@ private fun RonovaSplashVideoOverlay(
             containerW to containerH
         }
 
-        AndroidView(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .requiredSize(
-                    with(density) { targetW.toDp() },
-                    with(density) { targetH.toDp() }
-                ),
-            factory = { ctx ->
-                // 使用 TextureView 而非 VideoView：TextureView 的畫面渲染在 View 層，
-                // 可以受 Modifier.alpha 影響，透明淡出才會真正生效。
-                TextureView(ctx).apply {
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(
-                            surfaceTexture: SurfaceTexture,
-                            width: Int,
-                            height: Int
-                        ) {
-                            val resId = R.raw.splash_ronova
-                            val mp = MediaPlayer()
-                            mediaPlayerRef = mp
-                            runCatching {
-                                val surface = Surface(surfaceTexture)
-                                surfaceRef = surface
-                                mp.setDataSource(
-                                    ctx,
-                                    Uri.parse("android.resource://${ctx.packageName}/$resId")
-                                )
-                                mp.setSurface(surface)
-                                mp.isLooping = false
-                                mp.setVolume(1f, 1f)
-                                mp.setOnPreparedListener { prepared ->
-                                    // 取得影片實際寬高，觸發重組更新尺寸以保持比例
-                                    videoWidth = prepared.videoWidth
-                                    videoHeight = prepared.videoHeight
-                                    // 等 TextureView 依新比例重新布局後再開始播放，
-                                    // 避免影片第一幀閃一下被拉伸的畫面
-                                    postDelayed({ runCatching { prepared.start() } }, 32L)
+        // 關鍵：等容器有有效尺寸才建立 TextureView，避免首次冷啟動時 0x0 Surface 導致 MediaPlayer 報錯
+        if (containerW > 0 && containerH > 0) {
+            AndroidView(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .requiredSize(
+                        with(density) { targetW.toDp() },
+                        with(density) { targetH.toDp() }
+                    ),
+                factory = { ctx ->
+                    // 使用 TextureView 而非 VideoView：TextureView 的畫面渲染在 View 層，
+                    // 可以受 Modifier.alpha 影響，透明淡出才會真正生效。
+                    TextureView(ctx).apply {
+                        textureViewRef = this
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(
+                                surfaceTexture: SurfaceTexture,
+                                width: Int,
+                                height: Int
+                            ) {
+                                if (mediaPlayerRef != null) return
+                                if (width <= 0 || height <= 0) {
+                                    // 尺寸還沒有效，稍微等一下再嘗試
+                                    postDelayed({
+                                        if (mediaPlayerRef == null) {
+                                            startMediaPlayer(ctx, this@apply, surfaceTexture)
+                                        }
+                                    }, 60L)
+                                    return
                                 }
-                                mp.setOnCompletionListener {
-                                    // 最後保險：若 polling 完全抓不到進度（例如 duration 一直回傳 0），
-                                    // 影片結束時才觸發淡出
-                                    if (!fadeOutStarted) fadeOutStarted = true
-                                }
-                                mp.setOnErrorListener { _, _, _ ->
-                                    if (!fadeOutStarted) fadeOutStarted = true
-                                    true
-                                }
-                                mp.prepareAsync()
-                            }.onFailure {
-                                if (!fadeOutStarted) fadeOutStarted = true
+                                startMediaPlayer(ctx, this@apply, surfaceTexture)
                             }
+
+                            override fun onSurfaceTextureSizeChanged(
+                                surface: SurfaceTexture,
+                                width: Int,
+                                height: Int
+                            ) {}
+
+                            override fun onSurfaceTextureDestroyed(
+                                surface: SurfaceTexture
+                            ): Boolean {
+                                runCatching { mediaPlayerRef?.release() }
+                                mediaPlayerRef = null
+                                pendingStartPlayer = null
+                                runCatching { surfaceRef?.release() }
+                                surfaceRef = null
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
                         }
-
-                        override fun onSurfaceTextureSizeChanged(
-                            surface: SurfaceTexture,
-                            width: Int,
-                            height: Int
-                        ) {}
-
-                        override fun onSurfaceTextureDestroyed(
-                            surface: SurfaceTexture
-                        ): Boolean {
-                            runCatching { mediaPlayerRef?.release() }
-                            mediaPlayerRef = null
-                            runCatching { surfaceRef?.release() }
-                            surfaceRef = null
-                            return true
-                        }
-
-                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
                     }
                 }
-            }
-        )
+            )
+        }
+
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -1049,161 +1143,4 @@ private fun TempoRulesPanel(
     Surface(
         color = SurfaceDark.copy(alpha = 0.92f),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, CrimsonGlow.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (isSimplified) "死之领域 · 接力变速/变拍号（A→B）" else "死之領域 · 接力變速/變拍號（A→B）",
-                    color = CrimsonGlow,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                if (rules.isNotEmpty()) {
-                    TextButton(onClick = onClearRules, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                        Text(if (isSimplified) "清空" else "清空", color = TextSub, fontSize = 11.sp)
-                    }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = durationText,
-                    onValueChange = { durationText = it.filter(Char::isDigit) },
-                    label = { Text(if (isSimplified) "持续小节" else "持續小節", fontSize = 10.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(0.95f)
-                )
-                OutlinedTextField(
-                    value = targetBpmText,
-                    onValueChange = { input -> targetBpmText = input.filter(Char::isDigit) },
-                    label = { Text(if (isSimplified) "目标BPM" else "目標 BPM", fontSize = 10.sp) },
-                    placeholder = { Text("例如 140", fontSize = 10.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1.05f)
-                )
-                ExposedDropdownMenuBox(
-                    expanded = sigMenuExpanded,
-                    onExpandedChange = { sigMenuExpanded = !sigMenuExpanded },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    OutlinedTextField(
-                        value = selectedSig?.label ?: if (isSimplified) "不改拍号" else "不改拍號",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text(if (isSimplified) "拍号" else "拍號", fontSize = 10.sp) },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sigMenuExpanded) },
-                        singleLine = true,
-                        modifier = Modifier.menuAnchor()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = sigMenuExpanded,
-                        onDismissRequest = { sigMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(if (isSimplified) "不改拍号" else "不改拍號", fontSize = 12.sp) },
-                            onClick = {
-                                selectedSig = null
-                                sigMenuExpanded = false
-                            }
-                        )
-                        TIME_SIGNATURES.forEach { sig ->
-                            DropdownMenuItem(
-                                text = { Text(sig.label, fontSize = 12.sp) },
-                                onClick = {
-                                    selectedSig = sig
-                                    sigMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-                Button(
-                    onClick = {
-                        val durationM = durationText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                        val targetBpm = targetBpmText.toIntOrNull()?.coerceIn(30, 300)
-                        val sig = selectedSig
-                        if (targetBpm != null || sig != null) {
-                            onAddRule(
-                                TempoChangeRule(
-                                    id = "${System.nanoTime()}",
-                                    durationMeasures = durationM,
-                                    targetBpm = targetBpm,
-                                    beatsPerMeasure = sig?.beats,
-                                    beatUnit = sig?.unit
-                                )
-                            )
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonMain),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Text(if (isSimplified) "添加" else "新增", fontSize = 12.sp)
-                }
-            }
-
-            if (rules.isNotEmpty()) {
-                val totalMeasures = rules.sumOf { it.durationMeasures.coerceAtLeast(1) }
-                val targetBpms = rules.mapNotNull { it.targetBpm }
-                val targetsText = targetBpms.joinToString(" → ")
-                val targetSummary = if (targetBpms.isEmpty()) "" else {
-                    if (isSimplified) "（目标 BPM：$targetsText）" else "（目標 BPM：$targetsText）"
-                }
-                val progressHint = if (isPlaying && activeRuleIndex in rules.indices) {
-                    val cur = rules[activeRuleIndex].durationMeasures.coerceAtLeast(1)
-                    if (isSimplified) " · 当前第 #${activeRuleIndex + 1} 段（$measureInRule/$cur 小节）"
-                    else " · 目前第 #${activeRuleIndex + 1} 段（$measureInRule/$cur 小節）"
-                } else ""
-
-                Text(
-                    (if (isSimplified) "共 ${rules.size} 段接力，合计 $totalMeasures 小节" else "共 ${rules.size} 段接力，合計 $totalMeasures 小節") + targetSummary + progressHint,
-                    color = GoldMuted,
-                    fontSize = 11.sp
-                )
-            }
-
-            rules.forEachIndexed { idx, rule ->
-                val isCurrent = isPlaying && activeRuleIndex == idx
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (isCurrent) CrimsonMain.copy(alpha = 0.25f) else Color.Transparent)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val desc = buildString {
-                        if (isCurrent) append("▶ ")
-                        append("#${idx + 1} ")
-                        if (idx == 0) {
-                            append(if (isSimplified) "先跑 ${rule.durationMeasures} 小节 → " else "先跑 ${rule.durationMeasures} 小節 → ")
-                        } else {
-                            append(if (isSimplified) "接续跑 ${rule.durationMeasures} 小节 → " else "接續跑 ${rule.durationMeasures} 小節 → ")
-                        }
-                        rule.targetBpm?.let { t ->
-                            append("BPM $t ")
-                        }
-                        if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
-                            append(if (isSimplified) "拍号 ${rule.beatsPerMeasure}/${rule.beatUnit}" else "拍號 ${rule.beatsPerMeasure}/${rule.beatUnit}")
-                        }
-                    }
-                    Text(
-                        desc,
-                        color = if (isCurrent) CrimsonGlow else TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
-                    )
-                    TextButton(onClick = { onRemoveRule(rule.id) }) {
-                        Text(if (isSimplified) "删除" else "刪除", color = CrimsonGlow, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-    }
-}
+        border = BorderStroke(1.dp
