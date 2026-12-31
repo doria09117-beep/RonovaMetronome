@@ -60,7 +60,7 @@ class MetronomeEngine {
                     .build()
             )
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            // 【修復首拍吞幀】緩衝區加大到約 250ms（sampleRate / 4），避免 underrun 吃掉第一拍
+            // 緩衝區加大到約 250ms（sampleRate / 4），避免 underrun 吃掉首拍
             .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
@@ -118,57 +118,63 @@ class MetronomeEngine {
             measuresInCurrentRule = 1
         }
 
-        // 【修復第一拍沒聲音】
-        // 先把第一拍 PCM 寫進緩衝區，再呼叫 play()。
-        // 這樣 play() 一啟動，硬體最先讀到的就是第一拍，不會被低延遲串流的首幀丟棄吞掉。
-        val firstFreq = beatFrequencies.getOrElse(0) { 1200f }
-        val firstMuted = beatMuted.getOrElse(0) { false }
-        val firstPcm = if (!firstMuted) {
-            generateClickPcm(firstFreq, isMainBeat = true, isFirstBeat = true)
-        } else {
-            ShortArray(0)
-        }
-        if (firstPcm.isNotEmpty()) {
-            track.write(firstPcm, 0, firstPcm.size, AudioTrack.WRITE_BLOCKING)
-        }
         track.play()
-        // 以 play() 當下的時間作為節拍時間軸的基準點
-        val startNs = System.nanoTime()
 
         workerThread = Thread {
+            // 【修復首拍/前幾拍沒聲音】
+            // AudioTrack 在 play() 之後有一小段初始化期（某些設備可達數百毫秒），
+            // 這段期間寫入的資料會被吞掉。先寫一段暖機靜音把初始化期「擋」過去，
+            // 再等硬體把緩衝區裡的暖機播完，第一拍才會真正被聽見。
+            val warmupMs = 500
+            val warmupSamples = sampleRate * warmupMs / 1000
+            val warmup = ShortArray(warmupSamples)
+            track.write(warmup, 0, warmupSamples, AudioTrack.WRITE_BLOCKING)
+
+            // 等硬體把緩衝區內的暖機靜音播完，讓第一拍寫入後能立即被播放
+            val bufferMs = (track.bufferSizeInBytes / 2L * 1000L / sampleRate).coerceAtLeast(0L)
+            if (bufferMs > 0L) {
+                Thread.sleep(bufferMs)
+            }
+
+            val startNs = System.nanoTime()
+            var nextTickNs = startNs
+
             val safeBeats = beatsPerMeasure.coerceIn(1, 16)
             val safeSub = subdivision.coerceIn(1, 16)
             var currentMeasure = 1
             var currentBeat = 0
             var currentSub = 0
-            var nextTickNs = startNs
-
-            onTick?.invoke(0, 0)
-            onMeasureChange?.invoke(currentMeasure, bpm, safeBeats, beatUnit)
-            onRuleProgress?.invoke(
-                if (initialRules.isEmpty()) -1 else ruleIndex,
-                measuresInCurrentRule,
-                initialRules.size
-            )
-
-            val firstStepNs = (60_000_000_000.0 / (bpm.coerceIn(30, 300) * safeSub)).toLong()
-            nextTickNs += firstStepNs
-
-            currentSub++
-            if (currentSub >= safeSub) {
-                currentSub = 0
-                currentBeat++
-                if (currentBeat >= safeBeats) {
-                    currentBeat = 0
-                    currentMeasure++
-                }
-            }
+            var firstTick = true
 
             while (isRunning) {
                 val loopBeats = beatsPerMeasure.coerceIn(1, 16)
                 val loopSub = subdivision.coerceIn(1, 16)
                 val bIdx = currentBeat % loopBeats
                 val isMain = (currentSub == 0)
+
+                if (!firstTick) {
+                    while (isRunning) {
+                        val remainNs = nextTickNs - System.nanoTime()
+                        if (remainNs <= 0L) break
+                        if (remainNs > 2_000_000L) {
+                            Thread.sleep(remainNs / 1_000_000L - 1)
+                        } else {
+                            Thread.yield()
+                        }
+                    }
+                }
+                firstTick = false
+                if (!isRunning) break
+
+                onTick?.invoke(bIdx, currentSub)
+                if (currentSub == 0 && currentBeat == 0) {
+                    onMeasureChange?.invoke(currentMeasure, bpm, loopBeats, beatUnit)
+                    onRuleProgress?.invoke(
+                        if (initialRules.isEmpty()) -1 else ruleIndex,
+                        measuresInCurrentRule,
+                        initialRules.size
+                    )
+                }
 
                 val freq = if (isMain) {
                     beatFrequencies.getOrElse(bIdx) { if (bIdx == 0) 1200f else 880f }
@@ -180,22 +186,8 @@ class MetronomeEngine {
                 } else {
                     subMuted || beatMuted.getOrElse(bIdx) { false }
                 }
-
-                while (isRunning) {
-                    val remainNs = nextTickNs - System.nanoTime()
-                    if (remainNs <= 0L) break
-                    if (remainNs > 2_000_000L) {
-                        Thread.sleep(remainNs / 1_000_000L - 1)
-                    } else {
-                        Thread.yield()
-                    }
-                }
-                if (!isRunning) break
-
-                onTick?.invoke(bIdx, currentSub)
-
                 val clickPcm = if (!muted) {
-                    generateClickPcm(freq, isMain, bIdx == 0)
+                    generateClickPcm(freq, isMain, bIdx == 0 && isMain)
                 } else {
                     ShortArray(0)
                 }
