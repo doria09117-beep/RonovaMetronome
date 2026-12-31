@@ -11,8 +11,8 @@ android {
         applicationId = "com.ronova.metronome"
         minSdk = 26      // 支援 Android 8.0 ~ Android 11+
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
