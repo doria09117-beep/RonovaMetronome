@@ -127,12 +127,12 @@ private fun playRawByName(
         }
 
         mp.setOnCompletionListener {
-            runCatching { it.release() }
+            runCatching { mp.release() }
             onComplete?.invoke()
         }
 
         mp.setOnErrorListener { _, _, _ ->
-            runCatching { it.release() }
+            runCatching { mp.release() }
             onComplete?.invoke()
             true
         }
@@ -753,7 +753,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
         findDrawableResId(context, "ronava_bg2", "ronova_bg2", "ronova_bg")
     }
     val normalBgId = remember(context) {
-        findDrawableResId(context, "ronova_bg", "ronova_bg2")
+        findDrawableResId(context, "ronova_bg", "ronava_bg2")
     }
     val avatarResId = remember(context) {
         findDrawableResId(context, "ronova_avatar", "ronova_bg")
