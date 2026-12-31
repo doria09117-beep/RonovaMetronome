@@ -122,13 +122,11 @@ private val TIME_SIGNATURES = listOf(
     TimeSignatureOption("10/8", 10, 8),
     TimeSignatureOption("11/8", 11, 8),
     TimeSignatureOption("12/8", 12, 8),
-    TimeSignatureOption("4/5", 4, 5),
     TimeSignatureOption("5/16", 5, 16),
     TimeSignatureOption("7/16", 7, 16)
 )
 
 private val NOTE_OPTIONS = listOf(
-    NoteOption("全/1拍", 1),
     NoteOption("四分", 1),
     NoteOption("八分", 2),
     NoteOption("三連音", 3),
@@ -270,7 +268,8 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     var isPlaying by remember { mutableStateOf(false) }
     var bpm by remember { mutableIntStateOf(120) }
     var selectedTimeSig by remember { mutableStateOf(TIME_SIGNATURES[2]) }
-    var selectedNoteIndex by remember { mutableIntStateOf(1) }
+    // 預設索引 0＝「四分」，因「全/1拍」選項已移除
+    var selectedNoteIndex by remember { mutableIntStateOf(0) }
     var activeBeat by remember { mutableIntStateOf(-1) }
     var pulseTrigger by remember { mutableStateOf(false) }
     var subPitchHz by remember { mutableFloatStateOf(740f) }
@@ -313,7 +312,8 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
         activeBeat = -1
         bpm = 120
         selectedTimeSig = TIME_SIGNATURES[2]
-        selectedNoteIndex = 1
+        // 重置回「四分」＝索引 0
+        selectedNoteIndex = 0
         subPitchHz = 740f
         subMuted = false
         tempoRules = emptyList()
