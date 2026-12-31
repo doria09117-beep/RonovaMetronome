@@ -3,6 +3,7 @@ package com.ronova.metronome
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Build
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -45,13 +46,18 @@ class MetronomeEngine {
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
+
+        val attrsBuilder = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+
+        // 【修復錄屏丟拍】明確允許系統 / 錄屏捕獲音訊
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            attrsBuilder.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
+        }
+
         audioTrack = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
+            .setAudioAttributes(attrsBuilder.build())
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -59,8 +65,8 @@ class MetronomeEngine {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            // 緩衝區加大到約 250ms（sampleRate / 4），避免 underrun 吃掉首拍
+            // 【修復錄屏丟拍】不使用 PERFORMANCE_MODE_LOW_LATENCY，
+            // 改走系統混音器路徑，避免錄屏擷取時漏掉第 2、4 拍或重疊。
             .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
@@ -121,17 +127,14 @@ class MetronomeEngine {
         track.play()
 
         workerThread = Thread {
-            // 【修復首拍/前幾拍沒聲音】
-            // AudioTrack 在 play() 之後有一小段初始化期（某些設備可達數百毫秒），
-            // 這段期間寫入的資料會被吞掉。先寫一段暖機靜音把初始化期「擋」過去，
-            // 再等硬體把緩衝區裡的暖機播完，第一拍才會真正被聽見。
+            // 【保留第一拍暖機】AudioTrack 啟動初期有初始化延遲，
+            // 先寫一段暖機靜音擋過去，避免第一拍被吞掉。
             val warmupMs = 500
             val warmupSamples = sampleRate * warmupMs / 1000
             val warmup = ShortArray(warmupSamples)
             track.write(warmup, 0, warmupSamples, AudioTrack.WRITE_BLOCKING)
 
-            // 【編譯修正】AudioTrack 沒有 bufferSizeInBytes 屬性，
-            // 改用 bufferSizeInFrames（單位：幀），再換算為毫秒等待時間
+            // 等硬體把緩衝區內的暖機靜音播完，讓第一拍寫入後能立即被播放
             val bufferFrames = track.bufferSizeInFrames.toLong()
             val bufferMs = (bufferFrames * 1000L / sampleRate).coerceAtLeast(0L)
             if (bufferMs > 0L) {
