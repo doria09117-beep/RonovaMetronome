@@ -133,10 +133,6 @@ private val TIME_SIGNATURES = listOf(
     TimeSignatureOption("7/16", 7, 16)
 )
 
-// 細分選項：multiplier = 每拍分成幾份（一拍＝拍號分母那個音符）。
-// 以 4/4（一拍＝四分音符）為例：
-//   四分=1、八分=2、十六分=4、三十二分=8、六十四分=16
-//   三連音=3、五連音=5、六連音=6、七連音=7、十二連音=12
 private val NOTE_OPTIONS = listOf(
     NoteOption("四分", 1),
     NoteOption("八分", 2),
@@ -243,6 +239,7 @@ private fun RonovaSplashVideoOverlay(
         label = "splashFadeOut"
     )
 
+    // ✅ 局部函數必須先宣告後使用，因此移到 LaunchedEffect 之前
     fun cleanupPlayer() {
         pendingStartPlayer = null
         runCatching { mediaPlayerRef?.stop() }
