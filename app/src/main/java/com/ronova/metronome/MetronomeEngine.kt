@@ -23,6 +23,9 @@ class MetronomeEngine {
     @Volatile private var isRunning = false
     private var workerThread: Thread? = null
 
+    // BPM 語意：以「四分音符」為基準（主流節拍器慣例）。
+    // 例如拍號 6/8、BPM 120 代表每分鐘 120 個四分音符的等效速度，
+    // 實際每一拍（八分音符）時長為四分音符的一半。
     @Volatile var bpm: Int = 120
     @Volatile var beatsPerMeasure: Int = 4
     @Volatile var beatUnit: Int = 4
@@ -113,10 +116,10 @@ class MetronomeEngine {
         }
         if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
             beatsPerMeasure = rule.beatsPerMeasure.coerceIn(1, 16)
-            beatUnit = rule.beatUnit
+            beatUnit = rule.beatUnit.coerceIn(1, 16)
         } else {
             rule.beatsPerMeasure?.let { beatsPerMeasure = it.coerceIn(1, 16) }
-            rule.beatUnit?.let { beatUnit = it }
+            rule.beatUnit?.let { beatUnit = it.coerceIn(1, 16) }
         }
     }
 
@@ -151,12 +154,18 @@ class MetronomeEngine {
             while (isRunning) {
                 val loopBeats = beatsPerMeasure.coerceIn(1, 16)
                 val loopSub = subdivision.coerceIn(1, 16)
+                // 拍號分母快照：用來把「四分音符基準的 BPM」換算成實際這一拍的時長。
+                // beatUnit=4 → 一拍＝四分音符；beatUnit=8 → 一拍＝八分音符（時間一半）；beatUnit=2 → 一拍＝二分音符（時間兩倍）。
+                val loopUnit = beatUnit.coerceIn(1, 16)
                 val bIdx = currentBeat % loopBeats
                 val isMain = (currentSub == 0)
 
                 val safeBpm = bpm.coerceIn(30, 300)
-                // 每一個子拍/拍子的完整長度（樣本數）
-                val stepSamples = (sampleRate * 60.0 / (safeBpm * loopSub))
+                // 每一個子拍/拍子的完整長度（樣本數）：
+                // 四分音符秒數 = 60 / BPM
+                // 實際拍子秒數 = (60 / BPM) * (4 / beatUnit)
+                // 再依細分 loopSub 切分子拍
+                val stepSamples = (sampleRate * 240.0 / (safeBpm * loopSub * loopUnit))
                     .roundToInt()
                     .coerceAtLeast(1)
 
@@ -182,7 +191,7 @@ class MetronomeEngine {
 
                 onTick?.invoke(bIdx, currentSub)
                 if (currentSub == 0 && currentBeat == 0) {
-                    onMeasureChange?.invoke(currentMeasure, bpm, loopBeats, beatUnit)
+                    onMeasureChange?.invoke(currentMeasure, bpm, loopBeats, loopUnit)
                     onRuleProgress?.invoke(
                         if (initialRules.isEmpty()) -1 else ruleIndex,
                         measuresInCurrentRule,
