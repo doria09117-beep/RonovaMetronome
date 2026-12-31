@@ -10,10 +10,10 @@ import kotlin.math.sin
 
 data class TempoChangeRule(
     val id: String,
-    val durationMeasures: Int,        // 接力段長度：此規則持續跑幾個小節後才交棒給下一條（>= 1）
-    val bpmDelta: Int? = null,        // 可疊加 BPM 變化量（例如 +20、-15），null 表示不改 BPM
-    val beatsPerMeasure: Int? = null, // 拍號分子（例如 6/8 的 6），null 表示不改拍號
-    val beatUnit: Int? = null         // 拍號分母（例如 6/8 的 8），null 表示不改拍號
+    val durationMeasures: Int,
+    val bpmDelta: Int? = null,
+    val beatsPerMeasure: Int? = null,
+    val beatUnit: Int? = null
 )
 
 class MetronomeEngine {
@@ -31,13 +31,23 @@ class MetronomeEngine {
     @Volatile var beatFrequencies: FloatArray = FloatArray(16) { if (it == 0) 1200f else 880f }
     @Volatile var beatMuted: BooleanArray = BooleanArray(16) { false }
 
-    // v1.2：死之領域接力式動態變速 / 變拍號規則（先完成 A 再接續 B；跑完停留在最後一段）
     @Volatile var enableTempoRules: Boolean = false
     @Volatile var tempoRules: List<TempoChangeRule> = emptyList()
 
     var onTick: ((beatIndex: Int, subIndex: Int) -> Unit)? = null
     var onMeasureChange: ((measureNumber: Int, bpm: Int, beatsPerMeasure: Int, beatUnit: Int) -> Unit)? = null
     var onRuleProgress: ((activeRuleIndex: Int, measureInRule: Int, totalRules: Int) -> Unit)? = null
+
+    // 强制把完整 PCM 数据写入缓冲，避免只写了一半就返回造成丢帧
+    private fun writePcmBlocking(track: AudioTrack, data: ShortArray) {
+        if (data.isEmpty()) return
+        var offset = 0
+        while (offset < data.size && isRunning) {
+            val written = track.write(data, offset, data.size - offset, AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) break
+            offset += written
+        }
+    }
 
     private fun ensureTrack() {
         if (audioTrack != null) return
@@ -51,10 +61,12 @@ class MetronomeEngine {
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
 
-        // 【修復錄屏丟拍】明確允許系統 / 錄屏捕獲音訊
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             attrsBuilder.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
         }
+
+        // 缓冲区放大到约 1 秒，抵御录屏混音抓流时的线程调度抖动
+        val customBufBytes = maxOf(minBuf * 4, sampleRate * 2)
 
         audioTrack = AudioTrack.Builder()
             .setAudioAttributes(attrsBuilder.build())
@@ -65,9 +77,7 @@ class MetronomeEngine {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            // 【修復錄屏丟拍】不使用 PERFORMANCE_MODE_LOW_LATENCY，
-            // 改走系統混音器路徑，避免錄屏擷取時漏掉第 2、4 拍或重疊。
-            .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 4))
+            .setBufferSizeInBytes(customBufBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
     }
@@ -127,18 +137,16 @@ class MetronomeEngine {
         track.play()
 
         workerThread = Thread {
-            // 【保留第一拍暖機】AudioTrack 啟動初期有初始化延遲，
-            // 先寫一段暖機靜音擋過去，避免第一拍被吞掉。
+            // 先写入 500ms 暖机静音，渡过 AudioTrack 启动初期的静默/丢帧窗口
             val warmupMs = 500
             val warmupSamples = sampleRate * warmupMs / 1000
-            val warmup = ShortArray(warmupSamples)
-            track.write(warmup, 0, warmupSamples, AudioTrack.WRITE_BLOCKING)
+            writePcmBlocking(track, ShortArray(warmupSamples))
 
-            // 等硬體把緩衝區內的暖機靜音播完，讓第一拍寫入後能立即被播放
+            // 等待缓冲内暖机静音消费一部分，确保第一拍紧跟在静音后播出
             val bufferFrames = track.bufferSizeInFrames.toLong()
             val bufferMs = (bufferFrames * 1000L / sampleRate).coerceAtLeast(0L)
             if (bufferMs > 0L) {
-                Thread.sleep(bufferMs)
+                Thread.sleep((bufferMs / 2).coerceAtMost(300L))
             }
 
             val startNs = System.nanoTime()
@@ -196,9 +204,7 @@ class MetronomeEngine {
                 } else {
                     ShortArray(0)
                 }
-                if (clickPcm.isNotEmpty()) {
-                    track.write(clickPcm, 0, clickPcm.size, AudioTrack.WRITE_BLOCKING)
-                }
+                writePcmBlocking(track, clickPcm)
 
                 val stepDurationNs = (60_000_000_000.0 / (bpm.coerceIn(30, 300) * loopSub)).toLong()
                 nextTickNs += stepDurationNs
