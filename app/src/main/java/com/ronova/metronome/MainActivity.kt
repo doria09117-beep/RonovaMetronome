@@ -293,8 +293,10 @@ private fun RonovaSplashVideoOverlay(
         }
     }
 
-    // 用 BoxWithConstraints 拿到實際容器尺寸，再依影片寬高比算出「保持比例、cover 填滿」的目標尺寸，
-    // 避免 TextureView 把影片硬拉成容器比例而變形。
+    // 用 BoxWithConstraints 拿到實際容器尺寸，再依影片寬高比算出「保持比例、cover 填滿」的目標尺寸。
+    // 關鍵：這裡改用 Modifier.requiredSize，而不是 Modifier.size。
+    // 因為 Modifier.size 會被父層 constraints 強制夾住，導致超出螢幕寬度的部分被壓縮回螢幕寬度（影片又被拉長）。
+    // requiredSize 則會無視父層上限，硬是給我們要的尺寸，超出部分由 clipToBounds 裁掉。
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -317,21 +319,20 @@ private fun RonovaSplashVideoOverlay(
                 (containerH * videoAspect).toInt() to containerH
             }
         } else {
-            // 影片尺寸還沒拿到時，先用容器尺寸（fillMaxSize），拿到後自動切換
+            // 影片尺寸還沒拿到時，先用容器尺寸，拿到後自動切換
             containerW to containerH
         }
 
         AndroidView(
             modifier = Modifier
                 .align(Alignment.Center)
-                .size(
+                .requiredSize(
                     with(density) { targetW.toDp() },
                     with(density) { targetH.toDp() }
                 ),
             factory = { ctx ->
                 // 使用 TextureView 而非 VideoView：TextureView 的畫面渲染在 View 層，
                 // 可以受 Modifier.alpha 影響，透明淡出才會真正生效。
-                // （VideoView 內部是 SurfaceView，畫面在獨立圖層，alpha 對它無效）
                 TextureView(ctx).apply {
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(
@@ -356,11 +357,13 @@ private fun RonovaSplashVideoOverlay(
                                     // 取得影片實際寬高，觸發重組更新尺寸以保持比例
                                     videoWidth = prepared.videoWidth
                                     videoHeight = prepared.videoHeight
-                                    prepared.start()
+                                    // 等 TextureView 依新比例重新布局後再開始播放，
+                                    // 避免影片第一幀閃一下被拉伸的畫面
+                                    postDelayed({ runCatching { prepared.start() } }, 32L)
                                 }
                                 mp.setOnCompletionListener {
                                     // 最後保險：若 polling 完全抓不到進度（例如 duration 一直回傳 0），
-                                    // 影片結束時才觸發淡出（此時至少還有淡出，不會直接硬切黑畫面）
+                                    // 影片結束時才觸發淡出
                                     if (!fadeOutStarted) fadeOutStarted = true
                                 }
                                 mp.setOnErrorListener { _, _, _ ->
