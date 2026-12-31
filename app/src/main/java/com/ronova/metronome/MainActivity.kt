@@ -222,7 +222,6 @@ private fun RonovaSplashVideoOverlay(
 ) {
     var fadeOutStarted by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var durationMs by remember { mutableIntStateOf(14_000) }
     // 透明淡出：900ms + FastOutSlowIn 拖尾 easing（先快後慢，收尾更自然）
     val overlayAlpha by animateFloatAsState(
         targetValue = if (fadeOutStarted) 0f else 1f,
@@ -250,12 +249,24 @@ private fun RonovaSplashVideoOverlay(
         }
     }
 
-    LaunchedEffect(durationMs) {
-        // 影片結束前 950ms 開始淡出（900ms 淡出 + 50ms 緩衝）
-        val fadeDelay = (durationMs - 950L).coerceAtLeast(500L)
-        delay(fadeDelay)
-        if (!fadeOutStarted) {
-            fadeOutStarted = true
+    // 用 polling 即時監聽播放進度，在影片結束前 900ms 就開始淡出。
+    // 這樣不依賴 MediaPlayer.duration 這個「有時會回傳 0」的不可靠值，
+    // 確保淡出真的發生在影片尾段，而不是播完才淡出。
+    LaunchedEffect(Unit) {
+        while (true) {
+            val mp = mediaPlayerRef
+            if (mp != null && !fadeOutStarted) {
+                val duration = runCatching { mp.duration }.getOrNull() ?: 0
+                val position = runCatching { mp.currentPosition }.getOrNull() ?: 0
+                if (duration > 0 && position > 0) {
+                    val remaining = duration - position
+                    // 剩餘時間落在 1..900ms 之間 → 立刻開始淡出
+                    if (remaining in 1..900) {
+                        fadeOutStarted = true
+                    }
+                }
+            }
+            delay(50L)
         }
     }
 
@@ -273,15 +284,15 @@ private fun RonovaSplashVideoOverlay(
                     setVideoURI(uri)
                     setOnPreparedListener { mp ->
                         mediaPlayerRef = mp
-                        durationMs = mp.duration.takeIf { it > 0 } ?: 14_000
                         mp.setVolume(1f, 1f)
                         start()
                     }
                     setOnCompletionListener {
-                        fadeOutStarted = true
+                        // 最後保險：若 polling 完全抓不到進度（例如 duration 一直回傳 0），
+                        // 影片結束時才觸發淡出（此時至少還有淡出，不會直接硬切黑畫面）
+                        if (!fadeOutStarted) fadeOutStarted = true
                     }
                     setOnErrorListener { _, _, _ ->
-                        // 影片錯誤也走正常淡出流程，讓主頁有同樣的柔和過渡
                         if (!fadeOutStarted) fadeOutStarted = true
                         true
                     }
