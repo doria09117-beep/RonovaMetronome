@@ -12,7 +12,7 @@ import kotlin.math.sin
 data class TempoChangeRule(
     val id: String,
     val durationMeasures: Int,        // 接力段長度：此規則持續跑幾個小節後才交棒給下一條（>= 1）
-    val bpmDelta: Int? = null,        // 可疊加 BPM 變化量（例如 +20、-15），null 表示不改 BPM
+    val targetBpm: Int? = null,       // 直接指定此段目標 BPM（例如 140），null 表示不改 BPM
     val beatsPerMeasure: Int? = null, // 拍號分子（例如 6/8 的 6），null 表示不改拍號
     val beatUnit: Int? = null         // 拍號分母（例如 6/8 的 8），null 表示不改拍號
 )
@@ -108,8 +108,8 @@ class MetronomeEngine {
     }
 
     private fun applyRule(rule: TempoChangeRule) {
-        rule.bpmDelta?.let { delta ->
-            bpm = (bpm + delta).coerceIn(30, 300)
+        rule.targetBpm?.let { target ->
+            bpm = target.coerceIn(30, 300)
         }
         if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
             beatsPerMeasure = rule.beatsPerMeasure.coerceIn(1, 16)
