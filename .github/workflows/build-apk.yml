@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,6 +26,12 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Cache Android debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Build Debug APK
         run: gradle assembleDebug
 
@@ -31,3 +40,17 @@ jobs:
         with:
           name: RonovaMetronome-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-apk"
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --title "若娜瓦節拍器 最新安裝包（可直接下載）" \
+              --notes "點選下方 app-debug.apk 即可直接下載安裝（目前版本 1.1）。"
+          fi
