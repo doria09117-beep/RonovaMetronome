@@ -130,8 +130,10 @@ class MetronomeEngine {
             val warmup = ShortArray(warmupSamples)
             track.write(warmup, 0, warmupSamples, AudioTrack.WRITE_BLOCKING)
 
-            // 等硬體把緩衝區內的暖機靜音播完，讓第一拍寫入後能立即被播放
-            val bufferMs = (track.bufferSizeInBytes / 2L * 1000L / sampleRate).coerceAtLeast(0L)
+            // 【編譯修正】AudioTrack 沒有 bufferSizeInBytes 屬性，
+            // 改用 bufferSizeInFrames（單位：幀），再換算為毫秒等待時間
+            val bufferFrames = track.bufferSizeInFrames.toLong()
+            val bufferMs = (bufferFrames * 1000L / sampleRate).coerceAtLeast(0L)
             if (bufferMs > 0L) {
                 Thread.sleep(bufferMs)
             }
