@@ -60,7 +60,8 @@ class MetronomeEngine {
                     .build()
             )
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .setBufferSizeInBytes(maxOf(minBuf, sampleRate / 8))
+            // 【修復首拍吞幀】緩衝區加大到約 250ms（sampleRate / 4），避免 underrun 吃掉第一拍
+            .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
     }
@@ -117,17 +118,22 @@ class MetronomeEngine {
             measuresInCurrentRule = 1
         }
 
-        // 先啟動 AudioTrack 再寫入暖機靜音與第一拍 Click，減少低延遲串流吞掉首拍的機率
-        track.play()
-        val warmupSilence = ShortArray(sampleRate * 18 / 1000)
-        track.write(warmupSilence, 0, warmupSilence.size, AudioTrack.WRITE_BLOCKING)
-
+        // 【修復第一拍沒聲音】
+        // 先把第一拍 PCM 寫進緩衝區，再呼叫 play()。
+        // 這樣 play() 一啟動，硬體最先讀到的就是第一拍，不會被低延遲串流的首幀丟棄吞掉。
         val firstFreq = beatFrequencies.getOrElse(0) { 1200f }
         val firstMuted = beatMuted.getOrElse(0) { false }
-        val firstPcm = if (!firstMuted) generateClickPcm(firstFreq, isMainBeat = true, isFirstBeat = true) else ShortArray(0)
+        val firstPcm = if (!firstMuted) {
+            generateClickPcm(firstFreq, isMainBeat = true, isFirstBeat = true)
+        } else {
+            ShortArray(0)
+        }
         if (firstPcm.isNotEmpty()) {
             track.write(firstPcm, 0, firstPcm.size, AudioTrack.WRITE_BLOCKING)
         }
+        track.play()
+        // 以 play() 當下的時間作為節拍時間軸的基準點
+        val startNs = System.nanoTime()
 
         workerThread = Thread {
             val safeBeats = beatsPerMeasure.coerceIn(1, 16)
@@ -135,7 +141,7 @@ class MetronomeEngine {
             var currentMeasure = 1
             var currentBeat = 0
             var currentSub = 0
-            var nextTickNs = System.nanoTime()
+            var nextTickNs = startNs
 
             onTick?.invoke(0, 0)
             onMeasureChange?.invoke(currentMeasure, bpm, safeBeats, beatUnit)
