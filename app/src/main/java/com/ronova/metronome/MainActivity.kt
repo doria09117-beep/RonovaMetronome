@@ -133,6 +133,10 @@ private val TIME_SIGNATURES = listOf(
     TimeSignatureOption("7/16", 7, 16)
 )
 
+// 細分選項：multiplier = 每拍分成幾份（一拍＝拍號分母那個音符）。
+// 以 4/4（一拍＝四分音符）為例：
+//   四分=1、八分=2、十六分=4、三十二分=8、六十四分=16
+//   三連音=3、五連音=5、六連音=6、七連音=7、十二連音=12
 private val NOTE_OPTIONS = listOf(
     NoteOption("四分", 1),
     NoteOption("八分", 2),
@@ -228,7 +232,6 @@ private fun RonovaSplashVideoOverlay(
     var videoHeight by remember { mutableIntStateOf(0) }
     var pendingStartPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var hasStartedPlayback by remember { mutableStateOf(false) }
-    var retryCount by remember { mutableIntStateOf(0) }
 
     val overlayAlpha by animateFloatAsState(
         targetValue = if (fadeOutStarted) 0f else 1f,
@@ -239,7 +242,6 @@ private fun RonovaSplashVideoOverlay(
         label = "splashFadeOut"
     )
 
-    // ✅ 局部函數必須先宣告後使用，因此移到 LaunchedEffect 之前
     fun cleanupPlayer() {
         pendingStartPlayer = null
         runCatching { mediaPlayerRef?.stop() }
@@ -249,41 +251,34 @@ private fun RonovaSplashVideoOverlay(
         surfaceRef = null
     }
 
-    fun retryStart(ctx: Context, delayMs: Long) {
-        val tv = textureViewRef ?: return
-        if (retryCount >= 2 || fadeOutStarted) {
-            if (!fadeOutStarted) fadeOutStarted = true
-            return
-        }
-        retryCount++
-        cleanupPlayer()
-        tv.postDelayed({
-            if (!fadeOutStarted) {
-                val st = tv.surfaceTexture
-                if (tv.isAvailable && st != null && tv.width > 0 && tv.height > 0) {
-                    startMediaPlayer(ctx, tv, st)
-                } else {
-                    retryStart(ctx, 120L)
-                }
-            }
-        }, delayMs)
-    }
-
-    fun startMediaPlayer(ctx: Context, tv: TextureView, surfaceTexture: SurfaceTexture) {
+    // 單一自遞迴函式：不再與其他局部函式互相呼叫，避免 Kotlin 前向引用錯誤
+    fun startMediaPlayer(
+        ctx: Context,
+        tv: TextureView,
+        surfaceTexture: SurfaceTexture? = null,
+        attempt: Int = 0
+    ) {
         if (fadeOutStarted) return
-        if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) {
-            tv.postDelayed({
-                if (!fadeOutStarted && mediaPlayerRef == null) {
-                    val st = tv.surfaceTexture
-                    if (tv.isAvailable && st != null && tv.width > 0 && tv.height > 0) {
-                        startMediaPlayer(ctx, tv, st)
-                    } else {
-                        retryStart(ctx, 60L)
+
+        val st = surfaceTexture ?: if (tv.isAvailable) tv.surfaceTexture else null
+        val validSize = tv.isAvailable && tv.width > 0 && tv.height > 0 && st != null
+
+        if (!validSize) {
+            // 尺寸還沒就緒：不消耗錯誤次數，最多等待約 720ms
+            if (attempt < 12) {
+                tv.postDelayed({
+                    if (!fadeOutStarted && mediaPlayerRef == null) {
+                        val nextSt = if (tv.isAvailable) tv.surfaceTexture else null
+                        startMediaPlayer(ctx, tv, nextSt, attempt + 1)
                     }
-                }
-            }, 60L)
+                }, 60L)
+            } else {
+                if (!fadeOutStarted) fadeOutStarted = true
+            }
             return
         }
+
+        val finalSurfaceTexture = st ?: return
 
         cleanupPlayer()
         hasStartedPlayback = false
@@ -292,7 +287,7 @@ private fun RonovaSplashVideoOverlay(
         mediaPlayerRef = mp
 
         try {
-            val surface = Surface(surfaceTexture)
+            val surface = Surface(finalSurfaceTexture)
             surfaceRef = surface
 
             mp.setAudioAttributes(
@@ -333,13 +328,34 @@ private fun RonovaSplashVideoOverlay(
             }
 
             mp.setOnErrorListener { _, _, _ ->
-                retryStart(ctx, 120L)
+                if (attempt < 2 && !fadeOutStarted) {
+                    // 延遲後清理並重試，避免在回呼內同步 release 造成競態
+                    tv.postDelayed({
+                        cleanupPlayer()
+                        if (!fadeOutStarted) {
+                            val nextSt = if (tv.isAvailable) tv.surfaceTexture else null
+                            startMediaPlayer(ctx, tv, nextSt, attempt + 1)
+                        }
+                    }, 150L)
+                } else {
+                    if (!fadeOutStarted) fadeOutStarted = true
+                }
                 true
             }
 
             mp.prepareAsync()
         } catch (_: Throwable) {
-            retryStart(ctx, 120L)
+            if (attempt < 2 && !fadeOutStarted) {
+                tv.postDelayed({
+                    cleanupPlayer()
+                    if (!fadeOutStarted) {
+                        val nextSt = if (tv.isAvailable) tv.surfaceTexture else null
+                        startMediaPlayer(ctx, tv, nextSt, attempt + 1)
+                    }
+                }, 150L)
+            } else {
+                if (!fadeOutStarted) fadeOutStarted = true
+            }
         }
     }
 
@@ -365,6 +381,24 @@ private fun RonovaSplashVideoOverlay(
                 hasStartedPlayback = true
                 runCatching { mp.start() }
                 pendingStartPlayer = null
+            }
+        }
+    }
+
+    // 看門狗：首次冷啟動若 3.5 秒內完全沒啟動，避免永久黑屏
+    LaunchedEffect(Unit) {
+        delay(3500L)
+        if (!hasStartedPlayback && !fadeOutStarted) {
+            val tv = textureViewRef
+            if (mediaPlayerRef == null && tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                val st = tv.surfaceTexture
+                if (st != null) {
+                    startMediaPlayer(context, tv, st, 0)
+                } else if (!fadeOutStarted) {
+                    fadeOutStarted = true
+                }
+            } else if (mediaPlayerRef == null && !fadeOutStarted) {
+                fadeOutStarted = true
             }
         }
     }
@@ -433,16 +467,7 @@ private fun RonovaSplashVideoOverlay(
                                 height: Int
                             ) {
                                 if (mediaPlayerRef != null || fadeOutStarted) return
-                                if (width <= 0 || height <= 0) {
-                                    postDelayed({
-                                        val st = this@apply.surfaceTexture
-                                        if (!fadeOutStarted && mediaPlayerRef == null && isAvailable && st != null) {
-                                            startMediaPlayer(ctx, this@apply, st)
-                                        }
-                                    }, 60L)
-                                } else {
-                                    startMediaPlayer(ctx, this@apply, surfaceTexture)
-                                }
+                                startMediaPlayer(ctx, this@apply, surfaceTexture, 0)
                             }
 
                             override fun onSurfaceTextureSizeChanged(
