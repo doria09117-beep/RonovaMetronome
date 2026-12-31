@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -160,10 +162,47 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 var showSplash by remember { mutableStateOf(true) }
+                // 遮罩開始淡出時，主頁同步淡入 + 微微縮放回正，形成交叉溶解過渡
+                var splashFadingOut by remember { mutableStateOf(false) }
+
+                val contentAlpha by animateFloatAsState(
+                    targetValue = if (splashFadingOut) 1f else 0f,
+                    animationSpec = tween(
+                        durationMillis = 600,
+                        easing = FastOutSlowInEasing
+                    ),
+                    label = "contentAlpha"
+                )
+                val contentScale by animateFloatAsState(
+                    targetValue = if (splashFadingOut) 1f else 1.05f,
+                    animationSpec = tween(
+                        durationMillis = 1000,
+                        easing = FastOutSlowInEasing
+                    ),
+                    label = "contentScale"
+                )
+
                 Box(modifier = Modifier.fillMaxSize()) {
-                    RonovaMetronomeScreen(engine)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = contentAlpha
+                                scaleX = contentScale
+                                scaleY = contentScale
+                            }
+                    ) {
+                        RonovaMetronomeScreen(engine)
+                    }
                     if (showSplash) {
-                        RonovaSplashVideoOverlay(onFinished = { showSplash = false })
+                        RonovaSplashVideoOverlay(
+                            onFadeOutStart = { splashFadingOut = true },
+                            onFinished = {
+                                // 保險起見：若流程走錯路徑（例如極端錯誤），也讓主頁保持可見
+                                splashFadingOut = true
+                                showSplash = false
+                            }
+                        )
                     }
                 }
             }
@@ -177,7 +216,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
+private fun RonovaSplashVideoOverlay(
+    onFadeOutStart: () -> Unit = {},
+    onFinished: () -> Unit
+) {
     var fadeOutStarted by remember { mutableStateOf(false) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var durationMs by remember { mutableIntStateOf(14_000) }
@@ -189,6 +231,9 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
 
     LaunchedEffect(fadeOutStarted) {
         if (fadeOutStarted) {
+            // 通知上層：開始淡出，主頁可以一起淡入
+            onFadeOutStart()
+
             val steps = 10
             for (i in steps downTo 0) {
                 val vol = i / steps.toFloat()
@@ -230,7 +275,8 @@ private fun RonovaSplashVideoOverlay(onFinished: () -> Unit) {
                         fadeOutStarted = true
                     }
                     setOnErrorListener { _, _, _ ->
-                        onFinished()
+                        // 影片錯誤也走正常淡出流程，讓主頁有同樣的柔和過渡
+                        if (!fadeOutStarted) fadeOutStarted = true
                         true
                     }
                 }
