@@ -126,6 +126,10 @@ private val TIME_SIGNATURES = listOf(
     TimeSignatureOption("7/16", 7, 16)
 )
 
+// 細分選項：multiplier = 每拍分成幾份（一拍＝拍號分母那個音符）。
+// 以 4/4（一拍＝四分音符）為例：
+//   四分=1、八分=2、十六分=4、三十二分=8、六十四分=16
+//   三連音=3、五連音=5、六連音=6、七連音=7、十二連音=12
 private val NOTE_OPTIONS = listOf(
     NoteOption("四分", 1),
     NoteOption("八分", 2),
@@ -134,9 +138,9 @@ private val NOTE_OPTIONS = listOf(
     NoteOption("五連音", 5),
     NoteOption("六連音", 6),
     NoteOption("七連音", 7),
-    NoteOption("八分連", 8),
-    NoteOption("十二連", 12),
-    NoteOption("三十二分", 16)
+    NoteOption("三十二分", 8),
+    NoteOption("十二連音", 12),
+    NoteOption("六十四分", 16)
 )
 
 class MainActivity : ComponentActivity() {
@@ -268,7 +272,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     var isPlaying by remember { mutableStateOf(false) }
     var bpm by remember { mutableIntStateOf(120) }
     var selectedTimeSig by remember { mutableStateOf(TIME_SIGNATURES[2]) }
-    // 預設索引 0＝「四分」，因「全/1拍」選項已移除
+    // 預設索引 0＝「四分」；「全/1拍」與「八分連」已移除
     var selectedNoteIndex by remember { mutableIntStateOf(0) }
     var activeBeat by remember { mutableIntStateOf(-1) }
     var pulseTrigger by remember { mutableStateOf(false) }
