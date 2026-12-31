@@ -877,7 +877,7 @@ private fun TempoRulesPanel(
     onClearRules: () -> Unit
 ) {
     var durationText by remember { mutableStateOf("4") }
-    var bpmDeltaText by remember { mutableStateOf("+20") }
+    var targetBpmText by remember { mutableStateOf("140") }
     var selectedSig by remember { mutableStateOf<TimeSignatureOption?>(null) }
     var sigMenuExpanded by remember { mutableStateOf(false) }
 
@@ -915,18 +915,10 @@ private fun TempoRulesPanel(
                     modifier = Modifier.weight(0.95f)
                 )
                 OutlinedTextField(
-                    value = bpmDeltaText,
-                    onValueChange = { input ->
-                        val filtered = buildString {
-                            input.forEachIndexed { index, ch ->
-                                if (ch.isDigit()) append(ch)
-                                else if (index == 0 && (ch == '+' || ch == '-')) append(ch)
-                            }
-                        }
-                        bpmDeltaText = filtered
-                    },
-                    label = { Text(if (isSimplified) "BPM增减" else "BPM加減", fontSize = 10.sp) },
-                    placeholder = { Text("+20 / -10", fontSize = 10.sp) },
+                    value = targetBpmText,
+                    onValueChange = { input -> targetBpmText = input.filter(Char::isDigit) },
+                    label = { Text(if (isSimplified) "目标BPM" else "目標 BPM", fontSize = 10.sp) },
+                    placeholder = { Text("例如 140", fontSize = 10.sp) },
                     singleLine = true,
                     modifier = Modifier.weight(1.05f)
                 )
@@ -969,15 +961,14 @@ private fun TempoRulesPanel(
                 Button(
                     onClick = {
                         val durationM = durationText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                        val trimmed = bpmDeltaText.trim()
-                        val delta = if (trimmed.isEmpty()) null else trimmed.toIntOrNull()
+                        val targetBpm = targetBpmText.toIntOrNull()?.coerceIn(30, 300)
                         val sig = selectedSig
-                        if (delta != null || sig != null) {
+                        if (targetBpm != null || sig != null) {
                             onAddRule(
                                 TempoChangeRule(
                                     id = "${System.nanoTime()}",
                                     durationMeasures = durationM,
-                                    bpmDelta = delta,
+                                    targetBpm = targetBpm,
                                     beatsPerMeasure = sig?.beats,
                                     beatUnit = sig?.unit
                                 )
@@ -993,8 +984,11 @@ private fun TempoRulesPanel(
 
             if (rules.isNotEmpty()) {
                 val totalMeasures = rules.sumOf { it.durationMeasures.coerceAtLeast(1) }
-                val totalDelta = rules.sumOf { it.bpmDelta ?: 0 }
-                val deltaText = if (totalDelta >= 0) "+$totalDelta" else "$totalDelta"
+                val targetBpms = rules.mapNotNull { it.targetBpm }
+                val targetsText = targetBpms.joinToString(" → ")
+                val targetSummary = if (targetBpms.isEmpty()) "" else {
+                    if (isSimplified) "（目标 BPM：$targetsText）" else "（目標 BPM：$targetsText）"
+                }
                 val progressHint = if (isPlaying && activeRuleIndex in rules.indices) {
                     val cur = rules[activeRuleIndex].durationMeasures.coerceAtLeast(1)
                     if (isSimplified) " · 当前第 #${activeRuleIndex + 1} 段（$measureInRule/$cur 小节）"
@@ -1002,8 +996,7 @@ private fun TempoRulesPanel(
                 } else ""
 
                 Text(
-                    if (isSimplified) "共 ${rules.size} 段接力，合计 $totalMeasures 小节（累计 BPM：$deltaText）$progressHint"
-                    else "共 ${rules.size} 段接力，合計 $totalMeasures 小節（累計 BPM：$deltaText）$progressHint",
+                    (if (isSimplified) "共 ${rules.size} 段接力，合计 $totalMeasures 小节" else "共 ${rules.size} 段接力，合計 $totalMeasures 小節") + targetSummary + progressHint,
                     color = GoldMuted,
                     fontSize = 11.sp
                 )
@@ -1028,9 +1021,8 @@ private fun TempoRulesPanel(
                         } else {
                             append(if (isSimplified) "接续跑 ${rule.durationMeasures} 小节 → " else "接續跑 ${rule.durationMeasures} 小節 → ")
                         }
-                        rule.bpmDelta?.let { d ->
-                            val sign = if (d >= 0) "+" else ""
-                            append("BPM $sign$d ")
+                        rule.targetBpm?.let { t ->
+                            append("BPM $t ")
                         }
                         if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
                             append(if (isSimplified) "拍号 ${rule.beatsPerMeasure}/${rule.beatUnit}" else "拍號 ${rule.beatsPerMeasure}/${rule.beatUnit}")
