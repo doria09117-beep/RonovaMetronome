@@ -278,7 +278,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
 
     var avatarPressed by remember { mutableStateOf(false) }
     var avatarPulseKey by remember { mutableIntStateOf(0) }
-    var voiceStatus by remember { mutableStateOf("點擊頭像聽若娜瓦語音") }
+    var voiceStatus by remember { mutableStateOf(tr("摸摸小瓦頭", "摸摸小瓦头")) }
     val recentVoiceHistory = remember { ArrayDeque<Int>() }
     var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
@@ -443,7 +443,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
         }
         voiceStatus = tr(line.trad, line.simp)
         activeVoicePlayer = playRawByName(context, line.rawName) {
-            voiceStatus = tr("點擊頭像聽若娜瓦語音", "点击头像听若娜瓦语音")
+            voiceStatus = tr("摸摸小瓦頭", "摸摸小瓦头")
         }
     }
 
@@ -842,7 +842,7 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                         }
                         voiceStatus = tr("愚人之眼解放中……", "愚人之眼解放中……")
                         activeVoicePlayer = playRawByName(context, "vo_clown_1") {
-                            voiceStatus = tr("點擊頭像聽若娜瓦語音", "点击头像听若娜瓦语音")
+                            voiceStatus = tr("摸摸小瓦頭", "摸摸小瓦头")
                             isLiberatingFoolEye = false
                             flashWhiteTrigger++
                         }
