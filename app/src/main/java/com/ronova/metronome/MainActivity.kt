@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.SoundPool
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -105,7 +106,7 @@ private fun playRawByName(
     return try {
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
@@ -578,6 +579,26 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     val recentVoiceHistory = remember { ArrayDeque<Int>() }
     var activeVoicePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
+    // SoundPool 走 AudioTrack 混音路徑，能確保錄屏內錄抓到 finger.mp3
+    val soundPool = remember {
+        SoundPool.Builder()
+            .setMaxStreams(4)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL)
+                        }
+                    }
+                    .build()
+            )
+            .build()
+    }
+    var fingerSoundId by remember { mutableIntStateOf(0) }
+    var fingerLoaded by remember { mutableStateOf(false) }
+
     val beatFreqs = remember {
         mutableStateListOf<Float>().apply {
             repeat(16) { idx -> add(if (idx == 0) 1250f else 880f) }
@@ -589,6 +610,14 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     var selectedBeatForEdit by remember { mutableStateOf<Int?>(0) }
     val tapTimes = remember { mutableStateListOf<Long>() }
     val tapRequired = 8
+
+    fun playFinger() {
+        if (fingerSoundId != 0 && fingerLoaded) {
+            runCatching { soundPool.play(fingerSoundId, 1f, 1f, 1, 0, 1f) }
+        } else {
+            activeVoicePlayer = playRawByName(context, "finger")
+        }
+    }
 
     fun syncEngine() {
         engine.bpm = bpm
@@ -678,7 +707,8 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 activeVoicePlayer?.stop()
                 activeVoicePlayer?.release()
             }
-            activeVoicePlayer = playRawByName(context, "finger")
+            activeVoicePlayer = null
+            playFinger()
             delay(140L)
             flashAlpha = 0f
             delay(160L)
@@ -695,7 +725,8 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
                 activeVoicePlayer?.stop()
                 activeVoicePlayer?.release()
             }
-            activeVoicePlayer = playRawByName(context, "finger")
+            activeVoicePlayer = null
+            playFinger()
             resetAllSettings()
             delay(160L)
             flashAlpha = 0f
@@ -715,11 +746,21 @@ fun RonovaMetronomeScreen(engine: MetronomeEngine) {
     }
 
     DisposableEffect(Unit) {
+        soundPool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0 && sampleId == fingerSoundId) {
+                fingerLoaded = true
+            }
+        }
+        val fingerResId = findRawResId(context, "finger")
+        if (fingerResId != 0) {
+            fingerSoundId = soundPool.load(context, fingerResId, 1)
+        }
         onDispose {
             runCatching {
                 activeVoicePlayer?.stop()
                 activeVoicePlayer?.release()
             }
+            runCatching { soundPool.release() }
         }
     }
 
@@ -1169,172 +1210,4 @@ private fun TempoRulesPanel(
     measureInRule: Int,
     rules: List<TempoChangeRule>,
     onAddRule: (TempoChangeRule) -> Unit,
-    onRemoveRule: (String) -> Unit,
-    onClearRules: () -> Unit
-) {
-    var durationText by remember { mutableStateOf("4") }
-    var targetBpmText by remember { mutableStateOf("140") }
-    var selectedSig by remember { mutableStateOf<TimeSignatureOption?>(null) }
-    var sigMenuExpanded by remember { mutableStateOf(false) }
-
-    Surface(
-        color = SurfaceDark.copy(alpha = 0.92f),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, CrimsonGlow.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (isSimplified) "死之领域 · 接力变速/变拍号（A→B）" else "死之領域 · 接力變速/變拍號（A→B）",
-                    color = CrimsonGlow,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                if (rules.isNotEmpty()) {
-                    TextButton(onClick = onClearRules, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                        Text(if (isSimplified) "清空" else "清空", color = TextSub, fontSize = 11.sp)
-                    }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = durationText,
-                    onValueChange = { durationText = it.filter(Char::isDigit) },
-                    label = { Text(if (isSimplified) "持续小节" else "持續小節", fontSize = 10.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(0.95f)
-                )
-                OutlinedTextField(
-                    value = targetBpmText,
-                    onValueChange = { input -> targetBpmText = input.filter(Char::isDigit) },
-                    label = { Text(if (isSimplified) "目标BPM" else "目標 BPM", fontSize = 10.sp) },
-                    placeholder = { Text("例如 140", fontSize = 10.sp) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1.05f)
-                )
-                ExposedDropdownMenuBox(
-                    expanded = sigMenuExpanded,
-                    onExpandedChange = { sigMenuExpanded = !sigMenuExpanded },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    OutlinedTextField(
-                        value = selectedSig?.label ?: if (isSimplified) "不改拍号" else "不改拍號",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text(if (isSimplified) "拍号" else "拍號", fontSize = 10.sp) },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sigMenuExpanded) },
-                        singleLine = true,
-                        modifier = Modifier.menuAnchor()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = sigMenuExpanded,
-                        onDismissRequest = { sigMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(if (isSimplified) "不改拍号" else "不改拍號", fontSize = 12.sp) },
-                            onClick = {
-                                selectedSig = null
-                                sigMenuExpanded = false
-                            }
-                        )
-                        TIME_SIGNATURES.forEach { sig ->
-                            DropdownMenuItem(
-                                text = { Text(sig.label, fontSize = 12.sp) },
-                                onClick = {
-                                    selectedSig = sig
-                                    sigMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-                Button(
-                    onClick = {
-                        val durationM = durationText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                        val targetBpm = targetBpmText.toIntOrNull()?.coerceIn(30, 300)
-                        val sig = selectedSig
-                        if (targetBpm != null || sig != null) {
-                            onAddRule(
-                                TempoChangeRule(
-                                    id = "${System.nanoTime()}",
-                                    durationMeasures = durationM,
-                                    targetBpm = targetBpm,
-                                    beatsPerMeasure = sig?.beats,
-                                    beatUnit = sig?.unit
-                                )
-                            )
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonMain),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Text(if (isSimplified) "添加" else "新增", fontSize = 12.sp)
-                }
-            }
-
-            if (rules.isNotEmpty()) {
-                val totalMeasures = rules.sumOf { it.durationMeasures.coerceAtLeast(1) }
-                val targetBpms = rules.mapNotNull { it.targetBpm }
-                val targetsText = targetBpms.joinToString(" → ")
-                val targetSummary = if (targetBpms.isEmpty()) "" else {
-                    if (isSimplified) "（目标 BPM：$targetsText）" else "（目標 BPM：$targetsText）"
-                }
-                val progressHint = if (isPlaying && activeRuleIndex in rules.indices) {
-                    val cur = rules[activeRuleIndex].durationMeasures.coerceAtLeast(1)
-                    if (isSimplified) " · 当前第 #${activeRuleIndex + 1} 段（$measureInRule/$cur 小节）"
-                    else " · 目前第 #${activeRuleIndex + 1} 段（$measureInRule/$cur 小節）"
-                } else ""
-
-                Text(
-                    (if (isSimplified) "共 ${rules.size} 段接力，合计 $totalMeasures 小节" else "共 ${rules.size} 段接力，合計 $totalMeasures 小節") + targetSummary + progressHint,
-                    color = GoldMuted,
-                    fontSize = 11.sp
-                )
-            }
-
-            rules.forEachIndexed { idx, rule ->
-                val isCurrent = isPlaying && activeRuleIndex == idx
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (isCurrent) CrimsonMain.copy(alpha = 0.25f) else Color.Transparent)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val desc = buildString {
-                        if (isCurrent) append("▶ ")
-                        append("#${idx + 1} ")
-                        if (idx == 0) {
-                            append(if (isSimplified) "先跑 ${rule.durationMeasures} 小节 → " else "先跑 ${rule.durationMeasures} 小節 → ")
-                        } else {
-                            append(if (isSimplified) "接续跑 ${rule.durationMeasures} 小节 → " else "接續跑 ${rule.durationMeasures} 小節 → ")
-                        }
-                        rule.targetBpm?.let { t ->
-                            append("BPM $t ")
-                        }
-                        if (rule.beatsPerMeasure != null && rule.beatUnit != null) {
-                            append(if (isSimplified) "拍号 ${rule.beatsPerMeasure}/${rule.beatUnit}" else "拍號 ${rule.beatsPerMeasure}/${rule.beatUnit}")
-                        }
-                    }
-                    Text(
-                        desc,
-                        color = if (isCurrent) CrimsonGlow else TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
-                    )
-                    TextButton(onClick = { onRemoveRule(rule.id) }) {
-                        Text(if (isSimplified) "删除" else "刪除", color = CrimsonGlow, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-    }
-}
+   
